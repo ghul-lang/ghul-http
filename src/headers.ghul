@@ -1,0 +1,48 @@
+namespace Http is
+    use Collections.Iterator
+    use Collections.LIST
+
+    /// The headers of a request or a response, in order. A name can appear
+    /// more than once, and is matched whatever its case.
+    class Headers: Collections.Iterable[(name: string, value: string)] is
+        _headers: LIST[(name: string, value: string)]
+
+        /// How many headers there are.
+        count: int => _headers.count
+
+        iterator: Iterator[(name: string, value: string)] => _headers.iterator
+
+        init() is
+            _headers = LIST[(name: string, value: string)]()
+        si
+
+        /// The value of the first header called `name`, or null if there
+        /// isn't one.
+        [name: string]: string? is
+            for header in _headers do
+                if _same_name(header.name, name) then return header.value fi
+            od
+
+            return null
+        si
+
+        /// The value of every header called `name`.
+        all(name: string) -> string[] =>
+            [header.value for header in _headers if _same_name(header.name, name)]
+
+        /// Adds a header, keeping any already there with the same name.
+        add(name: string, value: string) is _headers.add((name, value)) si
+
+        /// Sets a header, replacing any with the same name.
+        set(name: string, value: string) is
+            let kept = [header for header in _headers if !_same_name(header.name, name)]
+
+            _headers.clear()
+            for header in kept do _headers.add(header) od
+            _headers.add((name, value))
+        si
+
+        _same_name(left: string, right: string) -> bool static =>
+            left.to_lower_invariant() =~ right.to_lower_invariant()
+    si
+si

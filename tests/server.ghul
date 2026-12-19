@@ -1,0 +1,59 @@
+use default
+use Net
+use Concurrency.Future
+
+// A server that gives each request, in turn, one of the replies it was made
+// with, and keeps what it was sent.
+class SERVER is
+    _replies: string[]
+    _listener: Tcp.Listener
+    requests: LIST[string]
+
+    url: string => "http://127.0.0.1:{_listener.endpoint.port}"
+
+    init(replies: string[], listener: Tcp.Listener) is
+        _replies = replies
+        _listener = listener
+        requests = LIST[string]()
+        Concurrency.detach(_serve())
+    si
+
+    _serve() -> Future is
+        for reply in _replies do
+            let connection = use (await _listener.accept())!
+
+            requests.add(await _read(connection))
+            await connection.send(reply.replace("\n", "\r\n"))!
+        od
+
+        _listener.close()
+    si
+
+    // A request's head and body, with its line breaks as they are in ghūl.
+    _read(connection: Tcp.Connection) -> Future[string] is
+        let text = Text.StringBuilder()
+        let length mut = 0
+
+        while let line = (await connection.receive_line())! do
+            if line =~ "" then break fi
+            text.append("{line}\n")
+
+            if line.starts_with("Content-Length: ") then
+                length = int.parse(line.substring(16))
+            fi
+        od
+
+        if length > 0 then
+            let body = (await connection.receive_bytes(length))!
+            text.append("\n{Text.Encoding.utf8.get_string(body!)}")
+        fi
+
+        return text.to_string()
+    si
+si
+
+start_server(replies: string[]) -> Future[SERVER] =>
+    SERVER(replies, (await Tcp.listen(Endpoint(Address.LOOPBACK, 0)))!)
+
+reply(status: string, headers: string, body: string) -> string =>
+    "HTTP/1.1 {status}\nContent-Length: {body.length}\nConnection: close\n{headers}\n{body}"

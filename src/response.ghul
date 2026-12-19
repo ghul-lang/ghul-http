@@ -1,0 +1,11 @@
+namespace Http is
+    /// What a server sent back. A server that refuses a request still sends a
+    /// response, so check `is_success` or `status`.
+    class Response(status: int public, headers: Headers public, bytes: ubyte[] public) is
+        /// Whether the status is one of the 200s.
+        is_success: bool => status >= 200 /\ status < 300
+
+        /// The body as text, read as UTF-8.
+        text: string => Text.Encoding.utf8.get_string(bytes |> ARRAY())
+    si
+si

@@ -1,0 +1,36 @@
+namespace Http is
+    use Concurrency.Future
+    use Ghul.Result
+
+    /// Fetches `url`, following redirects.
+    ///
+    /// - url: an `http` or `https` address
+    get(url: string) -> Future[Result[Response, IO.Error]] => send(Request(url))
+
+    /// Posts text to `url`.
+    ///
+    /// - url: an `http` or `https` address
+    /// - text: the text to send, as UTF-8
+    /// - content_type: what the text is, such as `application/json`
+    post(url: string, text: string, content_type: string) -> Future[Result[Response, IO.Error]] is
+        let request = Request(url)
+
+        request.method = "POST"
+        request.set_body(text, content_type)
+
+        return await send(request)
+    si
+
+    /// Sends a request and reads the whole response. The program carries on
+    /// while it waits.
+    ///
+    /// - request: what to send. Don't change it until the response arrives
+    ///
+    /// The result is an error if there was no response. It is
+    /// `IO.Error.NOT_FOUND` if the host's name can't be found, `REFUSED` or
+    /// `UNREACHABLE` if the program can't connect to the host, `TIMED_OUT` if
+    /// that or the response takes too long, and `OTHER` for anything else,
+    /// such as a certificate that isn't trusted.
+    send(request: Request) -> Future[Result[Response, IO.Error]] =>
+        Concurrency.start(() => Future.from_result(_CURL.send(request)))
+si

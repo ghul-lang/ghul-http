@@ -1,0 +1,361 @@
+@@suppress("unsafe-pointer")
+
+namespace Http is
+    use Collections.LIST
+    use Collections.MAP
+    use Ghul.Pipes
+    use Ghul.Result
+    use IO.Error
+
+    // Sends requests through the system's libcurl. Each request blocks the
+    // thread it runs on.
+    class _CURL is
+        @extern("libcurl.so.4", "curl_global_init")
+        _global_init(flags: long) -> int static
+        @extern("libcurl.so.4", "curl_easy_init")
+        _easy_init() -> word static
+        @extern("libcurl.so.4", "curl_easy_cleanup")
+        _easy_cleanup(handle: word) static
+        @extern("libcurl.so.4", "curl_easy_perform")
+        _easy_perform(handle: word) -> int static
+        @extern("libcurl.so.4", "curl_easy_strerror", result = "copy")
+        _easy_strerror(code: int) -> string static
+
+        // The same C function, once for each type of value an option takes.
+        @extern("libcurl.so.4", "curl_easy_setopt", variadic = 2)
+        _set(handle: word, option: int, value: string) -> int static
+        @extern("libcurl.so.4", "curl_easy_setopt", variadic = 2)
+        _set(handle: word, option: int, value: long) -> int static
+        @extern("libcurl.so.4", "curl_easy_setopt", variadic = 2)
+        _set(handle: word, option: int, value: word) -> int static
+        @extern("libcurl.so.4", "curl_easy_setopt", variadic = 2)
+        _set(handle: word, option: int, value: ARRAY[ubyte]) -> int static
+        @extern("libcurl.so.4", "curl_easy_setopt", variadic = 2)
+        _set(handle: word, option: int, value: (word, word, word, word) -> word) -> int static
+        @extern("libcurl.so.4", "curl_easy_setopt", variadic = 2)
+        _set(handle: word, option: int, value: (word, int, word) -> int) -> int static
+
+        @extern("libcurl.so.4", "curl_easy_getinfo", variadic = 2)
+        _get(handle: word, info: int, value: long ref) -> int static
+
+        @extern("libcurl.so.4", "curl_slist_append")
+        _list_append(list: word, text: string) -> word static
+        @extern("libcurl.so.4", "curl_slist_free_all")
+        _list_free(list: word) static
+
+        @extern("libc", "socket")
+        _socket(family: int, kind: int, protocol: int) -> int static
+        @extern("libc", "malloc")
+        _allocate(size: word) -> ubyte ptr static
+        @extern("libc", "free")
+        _release(address: ubyte ptr) static
+
+        // The values curl.h gives these names.
+        TIMEOUT_MS: int static => 155
+        NO_SIGNAL: int static => 99
+        PROTOCOLS: int static => 181
+        REDIRECT_PROTOCOLS: int static => 182
+        FOLLOW_LOCATION: int static => 52
+        NO_BODY: int static => 44
+        POST: int static => 47
+        ERROR_BUFFER: int static => 10010
+        OPEN_SOCKET_DATA: int static => 10164
+        OPEN_SOCKET_FUNCTION: int static => 20163
+        WRITE_DATA: int static => 10001
+        URL: int static => 10002
+        SSL_CERTIFICATE: int static => 10025
+        KEY_PASSWORD: int static => 10026
+        HEADER_DATA: int static => 10029
+        CUSTOM_REQUEST: int static => 10036
+        HTTP_HEADER: int static => 10023
+        CA_FILE: int static => 10065
+        SSL_KEY: int static => 10087
+        ACCEPT_ENCODING: int static => 10102
+        COPY_POST_FIELDS: int static => 10165
+        USER_NAME: int static => 10173
+        PASSWORD: int static => 10174
+        WRITE_FUNCTION: int static => 20011
+        HEADER_FUNCTION: int static => 20079
+        POST_FIELD_SIZE: int static => 30120
+
+        RESPONSE_CODE: int static => 0x200002
+        SYSTEM_ERROR: int static => 0x200019
+
+        COULD_NOT_RESOLVE_HOST: int static => 6
+        COULD_NOT_CONNECT: int static => 7
+        OPERATION_TIMED_OUT: int static => 28
+
+        HTTP_AND_HTTPS: long static => 3L
+
+        // Follow a redirect with the method its status calls for, rather
+        // than repeating one set with CUSTOM_REQUEST.
+        OBEY_STATUS: long static => 2L
+
+        // The size curl.h asks an error buffer to have.
+        ERROR_BUFFER_SIZE: word static => 256w
+
+        // The system's error numbers.
+        NETWORK_UNREACHABLE: long static => 101L
+        CONNECTION_TIMED_OUT: long static => 110L
+        HOST_UNREACHABLE: long static => 113L
+        CONNECTION_REFUSED: long static => 111L
+
+        // Don't pass the socket on to programs this one starts.
+        CLOSE_ON_EXEC: int static => 0x80000
+
+        init() static is _global_init(3L) si
+
+        send(request: Request) -> Result[Response, Error] static is
+            if let problem = _problem(request) then
+                return Result.ERROR(Error.OTHER(problem))
+            fi
+
+            let handle = _easy_init()
+            assert handle != 0w else "curl can't start a request"
+
+            let reply = _REPLY()
+            let id = _REPLIES.add(reply)
+            let headers = _header_list(request)
+            let message = _allocate(ERROR_BUFFER_SIZE)
+
+            message! = 0ub
+
+            try
+                _configure(handle, request, headers, id)
+                _set(handle, ERROR_BUFFER, cast word(message))
+
+                let code = _easy_perform(handle)
+
+                if code != 0 then return Result.ERROR(_failure(handle, code, request, reply, message)) fi
+
+                let status mut = 0L
+                _get(handle, RESPONSE_CODE, status ref)
+
+                return Result.OK(Response(int(status), reply.headers, reply.body |> ARRAY()))
+            finally
+                _easy_cleanup(handle)
+                _list_free(headers)
+                _release(message)
+                _REPLIES.remove(id)
+            yrt
+        si
+
+        // What stops a request being sent as it was written: a line break
+        // in a header would start another header, and C reads text as far as
+        // a zero character.
+        _problem(request: Request) -> string? static is
+            let breaks = (text: string) => text |> any(c => c == '\r' \/ c == '\n' \/ c == '\u0000')
+
+            for header in request.headers do
+                if breaks(header.name) \/ header.name.contains(':') then
+                    return "a header's name can't contain a colon or a line break"
+                elif breaks(header.value) then
+                    return "the header {header.name} can't contain a line break"
+                fi
+            od
+
+            if breaks(request.method) \/ request.method.contains(' ') then
+                return "a method can't contain a space or a line break"
+            elif breaks(request.url) then
+                return "an address can't contain a line break"
+            fi
+
+            return null
+        si
+
+        _configure(handle: word, request: Request, headers: word, id: int) static is
+            _set(handle, NO_SIGNAL, 1L)
+            _set(handle, PROTOCOLS, HTTP_AND_HTTPS)
+            _set(handle, REDIRECT_PROTOCOLS, HTTP_AND_HTTPS)
+            _set(handle, URL, request.url)
+            _set(handle, TIMEOUT_MS, long(request.timeout_ms))
+            _set(handle, HTTP_HEADER, headers)
+
+            if request.follow_redirects then _set(handle, FOLLOW_LOCATION, OBEY_STATUS) fi
+
+            // Every encoding this libcurl can undo.
+            if !request.headers["Accept-Encoding"]? then _set(handle, ACCEPT_ENCODING, "") fi
+
+            _set(handle, WRITE_FUNCTION, _receive_body)
+            _set(handle, WRITE_DATA, word(id))
+            _set(handle, HEADER_FUNCTION, _receive_header)
+            _set(handle, HEADER_DATA, word(id))
+
+            _set(handle, OPEN_SOCKET_FUNCTION, _open_socket)
+            _set(handle, OPEN_SOCKET_DATA, word(id))
+
+            _set_method(handle, request)
+
+            if let request.user then _set(handle, USER_NAME, user) fi
+            if let request.password then _set(handle, PASSWORD, password) fi
+            if let request.trusted_certificates then _set(handle, CA_FILE, trusted_certificates) fi
+
+            if let request.client_certificate then
+                _set(handle, SSL_CERTIFICATE, client_certificate)
+                _set(handle, SSL_KEY, request.client_key ?? client_certificate)
+            fi
+
+            if let request.client_key_password then _set(handle, KEY_PASSWORD, client_key_password) fi
+        si
+
+        _set_method(handle: word, request: Request) static is
+            let body = request.body
+
+            if body? \/ request.method =~ "POST" then
+                let bytes = (body ?? []) |> ARRAY()
+
+                _set(handle, POST, 1L)
+                _set(handle, POST_FIELD_SIZE, long(bytes.count))
+                _set(handle, COPY_POST_FIELDS, bytes)
+            fi
+
+            case request.method
+            when "HEAD" then _set(handle, NO_BODY, 1L)
+            when "GET" then if body? then _set(handle, CUSTOM_REQUEST, "GET") fi
+            when "POST" then
+            else _set(handle, CUSTOM_REQUEST, request.method)
+            esac
+        si
+
+        _header_list(request: Request) -> word static is
+            let list mut = 0w
+
+            // A header with nothing after the semicolon is sent empty, and
+            // one with nothing after the colon is left out.
+            for header in request.headers do
+                list = _list_append(list, if header.value =~ "" then "{header.name};" else "{header.name}: {header.value}" fi)
+            od
+
+            // curl would otherwise label a body it wasn't told about as a
+            // form, and wait for leave to send a large one.
+            for name in ["Content-Type", "Expect"] do
+                if !request.headers[name]? then list = _list_append(list, "{name}:") fi
+            od
+
+            if !request.headers["User-Agent"]? then list = _list_append(list, "User-Agent: ghul-http") fi
+
+            return list
+        si
+
+        _failure(handle: word, code: int, request: Request, reply: _REPLY, message: ubyte ptr) -> Error static is
+            if code == COULD_NOT_RESOLVE_HOST then return Error.NOT_FOUND(request.url) fi
+
+            if let endpoint = reply.endpoint then
+                if code == OPERATION_TIMED_OUT then return Error.TIMED_OUT(endpoint) fi
+
+                if code == COULD_NOT_CONNECT then
+                    let error mut = 0L
+                    _get(handle, SYSTEM_ERROR, error ref)
+
+                    if error == CONNECTION_REFUSED then return Error.REFUSED(endpoint) fi
+                    if error == CONNECTION_TIMED_OUT then return Error.TIMED_OUT(endpoint) fi
+
+                    if error == NETWORK_UNREACHABLE \/ error == HOST_UNREACHABLE then
+                        return Error.UNREACHABLE(endpoint)
+                    fi
+                fi
+            fi
+
+            let text = _text_at(message)
+
+            return Error.OTHER(if text =~ "" then _easy_strerror(code) else text fi)
+        si
+
+        _text_at(start: ubyte ptr) -> string static is
+            let length mut = 0w
+
+            while (start + length)! != 0ub do length = length + 1w od
+
+            return Text.Encoding.utf8.get_string(_bytes_at(cast word(start), length) |> ARRAY())
+        si
+
+        // Opens a socket as curl does itself, and records what it is for. The
+        // C struct at `address` is the socket's family, kind, protocol and
+        // address length, each an int, and then its address.
+        _open_socket(id: word, purpose: int, address: word) -> int static is
+            let fields = cast int ptr(address)
+            let family = fields!
+            let bytes = cast ubyte ptr(address) + 16w
+
+            let host_bytes =
+                if family == 2 then _bytes_at(cast word(bytes + 4w), 4w) else _bytes_at(cast word(bytes + 8w), 16w) fi
+
+            let port = int((bytes + 2w)!) * 256 + int((bytes + 3w)!)
+
+            _REPLIES.get(int(id)).endpoint = Net.Endpoint(Net.Address(host_bytes |> ARRAY()), port)
+
+            return _socket(family, (fields + 1w)! | CLOSE_ON_EXEC, (fields + 2w)!)
+        si
+
+        _receive_body(data: word, size: word, count: word, id: word) -> word static is
+            _REPLIES.get(int(id)).body.add_range(_bytes_at(data, size * count))
+            return size * count
+        si
+
+        _receive_header(data: word, size: word, count: word, id: word) -> word static is
+            let line = Text.Encoding.utf8.get_string(_bytes_at(data, size * count) |> ARRAY())
+
+            _REPLIES.get(int(id)).add_line(line.trim())
+            return size * count
+        si
+
+        _bytes_at(data: word, count: word) -> LIST[ubyte] static is
+            let start = cast ubyte ptr(data)
+            let bytes = LIST[ubyte](int(count))
+
+            for i in 0..int(count) do bytes.add((start + word(i))!) od
+
+            return bytes
+        si
+    si
+
+    // What has arrived of a response.
+    class _REPLY is
+        headers: Headers
+        body: LIST[ubyte]
+
+        // What the request last tried to connect to.
+        endpoint: Net.Endpoint? public
+
+        init() is
+            headers = Headers()
+            body = LIST[ubyte]()
+        si
+
+        // A redirect's headers, and those of an interim response, come before
+        // the final response's: each response starts with its status line.
+        add_line(line: string) is
+            if line.starts_with("HTTP/") then
+                headers = Headers()
+                return
+            fi
+
+            let colon = line.index_of(':')
+
+            if colon > 0 then
+                headers.add(line.substring(0, colon), line.substring(colon + 1).trim())
+            fi
+        si
+    si
+
+    // The replies being received, by the number curl passes back to say which
+    // one some data belongs to. Requests run on threads of their own.
+    class _REPLIES is
+        _mutex: Concurrency.Mutex static
+        _replies: MAP[int, _REPLY] static
+        _last: int static
+
+        init() static is
+            _mutex = Concurrency.Mutex()
+            _replies = MAP[int, _REPLY]()
+            _last = 0
+        si
+
+        add(reply: _REPLY) -> int static =>
+            _mutex.hold(() => (_last = _last + 1; _replies[_last] = reply; _last))
+
+        get(id: int) -> _REPLY static => _mutex.hold(() => _replies[id])
+
+        remove(id: int) static is _mutex.hold(() => _replies.remove(id)) si
+    si
+si
