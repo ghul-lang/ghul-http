@@ -1,0 +1,66 @@
+namespace Http is
+    /// What to ask a server for. Set the properties a request needs, then pass
+    /// it to `send`.
+    class Request(url: string public) is
+        /// The method, such as `GET` or `POST`.
+        method: string public
+
+        /// The headers to send. A request without a `User-Agent` sends
+        /// `ghul-http`.
+        headers: Headers
+
+        /// What to send after the headers, or null to send only those.
+        body: ubyte[]? public
+
+        /// How long the whole request can take, in milliseconds. Zero waits
+        /// as long as it takes.
+        timeout_ms: int public
+
+        /// Whether to go on to where a redirect points. If false, the response
+        /// is the redirect itself.
+        follow_redirects: bool public
+
+        /// The user name to sign in with, sent as basic authentication, or
+        /// null not to sign in. It isn't sent on to another host that a
+        /// redirect points to.
+        user: string? public
+
+        /// The password that goes with `user`.
+        password: string? public
+
+        /// The path of a PEM file of the certificates to trust, in place of
+        /// the system's own.
+        trusted_certificates: string? public
+
+        /// The path of a PEM file with the certificate that identifies this
+        /// program to the server.
+        client_certificate: string? public
+
+        /// The path of a PEM file with the private key of
+        /// `client_certificate`, or null if that file has the key too.
+        client_key: string? public
+
+        /// The password of the private key, or null if it doesn't have one.
+        client_key_password: string? public
+
+        /// A `GET` request that follows redirects and takes at most 30
+        /// seconds.
+        ///
+        /// - url: an `http` or `https` address
+        init(..) is
+            method = "GET"
+            headers = Headers()
+            timeout_ms = 30_000
+            follow_redirects = true
+        si
+
+        /// Sets the body to text, as UTF-8, and its `Content-Type`.
+        ///
+        /// - text: the text to send
+        /// - content_type: what the text is, such as `application/json`
+        set_body(text: string, content_type: string) is
+            body = Text.Encoding.utf8.get_bytes(text)
+            headers.set("Content-Type", content_type)
+        si
+    si
+si

@@ -1,0 +1,54 @@
+use default
+use Concurrency.Future
+use Http
+
+failure(request: Request) -> Future[string] =>
+    if let failed: Ghul.Result.ERROR[Response, IO.Error] = await send(request) then "{failed.error}" else "" fi
+
+@test()
+a_certificate_nobody_vouches_for_is_refused() is
+    Concurrency.run(() -> Future is
+        let server = await start_tls_server(false)
+        let error = await failure(Request(server.url))
+
+        server.stop()
+        assert error.to_lower_invariant().contains("certificate") else "'{error}'"
+    si)
+si
+
+@test()
+a_certificate_the_request_trusts_is_accepted() is
+    Concurrency.run(() -> Future is
+        let server = await start_tls_server(false)
+        let request = Request(server.url)
+
+        request.trusted_certificates = server.certificate
+
+        let response = (await send(request))!
+
+        server.stop()
+        assert response.status == 200
+        assert response.text.contains("TLSv1.3") else response.text
+    si)
+si
+
+@test()
+a_server_can_ask_for_a_client_certificate() is
+    Concurrency.run(() -> Future is
+        let server = await start_tls_server(true)
+        let request = Request(server.url)
+
+        request.trusted_certificates = server.certificate
+
+        let refused = await failure(request)
+
+        request.client_certificate = server.certificate
+        request.client_key = server.key
+
+        let response = (await send(request))!
+
+        server.stop()
+        assert !(refused =~ "")
+        assert response.status == 200
+    si)
+si

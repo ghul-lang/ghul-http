@@ -1,0 +1,257 @@
+use default
+use Concurrency.Future
+use Http
+
+@test()
+a_get_gives_the_status_headers_and_body() is
+    Concurrency.run(() -> Future is
+        let server = await start_server([reply("200 OK", "X-Kind: plain\n", "hello")])
+        let response = (await get("{server.url}/page?q=1"))!
+
+        assert response.status == 200
+        assert response.is_success
+        assert response.text =~ "hello"
+        assert response.headers["x-kind"] =~ "plain"
+        assert !response.headers["X-Missing"]?
+        assert server.requests[0].starts_with("GET /page?q=1 HTTP/1.1\n") else server.requests[0]
+        assert server.requests[0].contains("User-Agent: ghul-http\n") else server.requests[0]
+    si)
+si
+
+@test()
+a_refusal_is_a_response() is
+    Concurrency.run(() -> Future is
+        let server = await start_server([reply("404 Not Found", "", "no such page")])
+        let response = (await get(server.url))!
+
+        assert response.status == 404
+        assert !response.is_success
+        assert response.text =~ "no such page"
+    si)
+si
+
+@test()
+a_post_sends_its_text() is
+    Concurrency.run(() -> Future is
+        let server = await start_server([reply("201 Created", "", "")])
+        let response = (await post("{server.url}/items", "café", "text/plain"))!
+        let sent = server.requests[0]
+
+        assert response.status == 201
+        assert response.bytes.count == 0
+        assert sent.starts_with("POST /items HTTP/1.1\n") else sent
+        assert sent.contains("Content-Type: text/plain\n") else sent
+        assert sent.ends_with("\n\ncafé") else sent
+    si)
+si
+
+@test()
+a_body_without_a_type_is_not_called_a_form() is
+    Concurrency.run(() -> Future is
+        let server = await start_server([reply("200 OK", "", "")])
+        let request = Request(server.url)
+
+        request.method = "PUT"
+        request.body = [0ub, 1ub, 2ub]
+        (await send(request))!
+
+        let sent = server.requests[0]
+
+        assert sent.starts_with("PUT / HTTP/1.1\n") else sent
+        assert sent.contains("Content-Length: 3\n") else sent
+        assert !sent.contains("Content-Type") else sent
+    si)
+si
+
+@test()
+headers_are_sent_in_place_of_the_usual_ones() is
+    Concurrency.run(() -> Future is
+        let server = await start_server([reply("200 OK", "", "")])
+        let request = Request(server.url)
+
+        request.headers.add("User-Agent", "tester")
+        request.headers.add("X-Empty", "")
+        request.headers.add("X-Twice", "one")
+        request.headers.add("X-Twice", "two")
+        (await send(request))!
+
+        let sent = server.requests[0]
+
+        assert sent.contains("User-Agent: tester\n") else sent
+        assert !sent.contains("ghul-http") else sent
+        assert sent.contains("X-Empty:\n") else sent
+        assert sent.contains("X-Twice: one\nX-Twice: two\n") else sent
+    si)
+si
+
+@test()
+a_repeated_response_header_keeps_every_value() is
+    Concurrency.run(() -> Future is
+        let server = await start_server([reply("200 OK", "Set-Cookie: a=1\nset-cookie: b=2\n", "")])
+        let response = (await get(server.url))!
+
+        assert response.headers.all("Set-Cookie") =~ ["a=1", "b=2"]
+    si)
+si
+
+@test()
+a_redirect_is_followed() is
+    Concurrency.run(() -> Future is
+        let server = await start_server([
+            reply("302 Found", "Location: /next\nX-First: yes\n", "moved"),
+            reply("200 OK", "", "arrived")
+        ])
+
+        let response = (await post(server.url, "x", "text/plain"))!
+
+        assert response.text =~ "arrived"
+        assert !response.headers["X-First"]?
+        assert server.requests[1].starts_with("GET /next HTTP/1.1\n") else server.requests[1]
+    si)
+si
+
+@test()
+a_redirect_is_the_response_if_it_is_not_followed() is
+    Concurrency.run(() -> Future is
+        let server = await start_server([reply("301 Moved", "Location: /next\n", "")])
+        let request = Request(server.url)
+
+        request.follow_redirects = false
+
+        let response = (await send(request))!
+
+        assert response.status == 301
+        assert response.headers["Location"] =~ "/next"
+    si)
+si
+
+@test()
+a_head_request_does_not_wait_for_a_body() is
+    Concurrency.run(() -> Future is
+        let server = await start_server(["HTTP/1.1 200 OK\nContent-Length: 1000\n\n"])
+        let request = Request(server.url)
+
+        request.method = "HEAD"
+
+        let response = (await send(request))!
+
+        assert response.headers["Content-Length"] =~ "1000"
+        assert response.bytes.count == 0
+    si)
+si
+
+@test()
+a_user_signs_in_with_basic_authentication() is
+    Concurrency.run(() -> Future is
+        let server = await start_server([reply("200 OK", "", "")])
+        let request = Request(server.url)
+
+        request.user = "rosetta"
+        request.password = "code"
+        (await send(request))!
+
+        assert server.requests[0].contains("Authorization: Basic cm9zZXR0YTpjb2Rl\n") else server.requests[0]
+    si)
+si
+
+@test()
+requests_can_wait_together() is
+    Concurrency.run(() -> Future is
+        let servers = LIST[SERVER]()
+
+        for i in 0..8 do
+            servers.add(await start_server([reply("200 OK", "", "answer {i}")]))
+        od
+
+        let waiting = [get(server.url) for server in servers]
+
+        for (i, response) in waiting |> index() do
+            let text = (await response)!.text
+
+            assert text =~ "answer {i}" else "{i} got {text}"
+        od
+    si)
+si
+
+@test()
+a_large_body_arrives_whole() is
+    Concurrency.run(() -> Future is
+        let body = repeat("0123456789", 100_000) |> string()
+        let server = await start_server([reply("200 OK", "", body)])
+        let response = (await get(server.url))!
+
+        assert response.bytes.count == 1_000_000
+        assert response.text =~ body
+    si)
+si
+
+@test()
+nothing_listening_is_refused() is
+    Concurrency.run(() -> Future is
+        let response = await get("http://127.0.0.1:1/")
+
+        if let failed: Ghul.Result.ERROR[Response, IO.Error] = response then
+            assert isa IO.Error.REFUSED(failed.error) else "{failed.error}"
+        else
+            assert false else "something is listening"
+        fi
+    si)
+si
+
+@test()
+a_server_that_does_not_reply_times_out() is
+    Concurrency.run(() -> Future is
+        let listener = (await Net.Tcp.listen(Net.Endpoint(Net.Address.LOOPBACK, 0)))!
+        let request = Request("http://127.0.0.1:{listener.endpoint.port}/")
+
+        request.timeout_ms = 200
+
+        let response = await send(request)
+
+        if let failed: Ghul.Result.ERROR[Response, IO.Error] = response then
+            assert isa IO.Error.TIMED_OUT(failed.error) else "{failed.error}"
+        else
+            assert false else "something replied"
+        fi
+
+        listener.close()
+    si)
+si
+
+error_of(request: Request) -> Future[string] =>
+    if let failed: Ghul.Result.ERROR[Response, IO.Error] = await send(request) then "{failed.error}" else "" fi
+
+@test()
+a_header_cannot_start_another() is
+    Concurrency.run(() -> Future is
+        let request = Request("http://127.0.0.1:1/")
+
+        request.headers.add("X-Name", "value\r\nX-Other: added")
+
+        let error = await error_of(request)
+
+        assert error.contains("line break") else error
+    si)
+si
+
+@test()
+only_http_and_https_are_fetched() is
+    Concurrency.run(() -> Future is
+        let error = await error_of(Request("file:///etc/passwd"))
+
+        assert error.contains("Protocol") else error
+    si)
+si
+
+@test()
+a_host_that_does_not_exist_is_not_found() is
+    Concurrency.run(() -> Future is
+        let response = await get("http://no-such-host.invalid/")
+
+        if let failed: Ghul.Result.ERROR[Response, IO.Error] = response then
+            assert isa IO.Error.NOT_FOUND(failed.error) else "{failed.error}"
+        else
+            assert false else "the host exists"
+        fi
+    si)
+si

@@ -1,0 +1,16 @@
+use default
+use Http
+
+// Prints the status, headers and text of each address given.
+entry(args: string[]) -> Concurrency.Future is
+    // start them all, then print each as it is wanted
+    let pages = [(url, get(url)) for url in args]
+
+    for (url, page) in pages do
+        let response = (await page)!
+
+        write_line("{url}: {response.status}")
+        for (name, value) in response.headers do write_line("  {name}: {value}") od
+        write_line(response.text)
+    od
+si

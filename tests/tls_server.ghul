@@ -1,0 +1,64 @@
+use default
+use Concurrency.Future
+
+// A TLS server run by the openssl command, with a certificate for localhost
+// made for the run. It replies to every request with a page that describes
+// the connection.
+class TLS_SERVER is
+    _child: Process.Child
+    _directory: string
+
+    url: string
+    certificate: string => "{_directory}/server.pem"
+    key: string => "{_directory}/server.key"
+
+    init(child: Process.Child, directory: string, port: string) is
+        _child = child
+        _directory = directory
+        url = "https://localhost:{port}/"
+    si
+
+    stop() is
+        _child.kill()
+        IO.Directory.delete(_directory, true)
+    si
+si
+
+// Starts the server. If `asks_for_certificate` is true, it refuses a client
+// that doesn't present the server's own certificate.
+start_tls_server(asks_for_certificate: bool) -> Future[TLS_SERVER] is
+    let directory = "{IO.Path.get_temp_path()}/ghul-http-{Ghul.Random().next(1_000_000_000)}"
+    IO.Directory.create_directory(directory)
+
+    let made = (await Process.run(Process.Command("openssl", [
+        "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+        "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost",
+        "-keyout", "{directory}/server.key", "-out", "{directory}/server.pem"
+    ])))!
+
+    assert made.exit_code == 0 else made.error
+
+    let checks: string[] =
+        if asks_for_certificate then
+            ["-Verify", "1", "-verify_return_error", "-CAfile", "{directory}/server.pem"]
+        else
+            []
+        fi
+
+    let command =
+        Process.Command("openssl", [
+            "s_server", "-accept", "localhost:0", "-www",
+            "-cert", "{directory}/server.pem", "-key", "{directory}/server.key"
+        ] ++ checks).without_input().discarding_error()
+
+    let child = (await Process.start(command))!
+
+    // it says "ACCEPT 127.0.0.1:41234" once it is listening
+    while let line = (await child.output.receive_line())! do
+        if line.starts_with("ACCEPT") then
+            return TLS_SERVER(child, directory, line.substring(line.last_index_of(':') + 1))
+        fi
+    od
+
+    throw Ghul.Exception("openssl s_server didn't start")
+si

@@ -1,0 +1,21 @@
+{
+    "name": "ghul-http",
+    "kind": "library",
+    "targets": ["llvm"],
+    "sources": ["src/**/*.ghul"],
+    "dependencies": {
+        "ghul-runtime": { "version": ">=63.11.0" }
+    },
+    "llvm": {
+        "native": {
+            "curl": {
+                "soname": "libcurl.so.4",
+                "libraries": ["curl"],
+                "install": {
+                    "debian": "libcurl4",
+                    "alpine": "libcurl"
+                }
+            }
+        }
+    }
+}
