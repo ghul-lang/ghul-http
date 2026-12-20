@@ -1,4 +1,4 @@
-namespace Http is
+namespace Net.Http is
     use Collections.Iterator
     use Collections.LIST
 

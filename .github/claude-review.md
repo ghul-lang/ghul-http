@@ -8,7 +8,7 @@ so a stale copy would silently override the current text.
 
 ## What this repo is
 
-`ghul-http` is a ghūl source library: an HTTP client. A project names this
+`ghul-net` is a ghūl source library: an HTTP client. A project names this
 repository in its `ghul-project.json`, and `ghul` compiles the library's sources
 into the program. There is no package. A release is a git tag.
 
@@ -20,6 +20,10 @@ libcurl.
 - **Nothing curl-specific in a public name, signature or doc comment.** curl is
   one backend, kept in `src/curl.ghul`. A program is written against `get`,
   `post`, `send`, `Request`, `Response` and `Headers`.
+- **Every namespace is inside `Net`, beside the runtime's own.** `Net.Http` here,
+  `Net.Tcp` in the runtime. Nothing is declared directly in `Net`, and no type
+  has the name of one of the runtime's there, such as `Address` or `Endpoint`:
+  a program that uses both namespaces would get the wrong one.
 - **No .NET.** No `System.*`, no `DllImport`, nothing that only a .NET build has.
 - **Calls into C.** A variadic `curl_easy_setopt` call has to pass the C type its
   option takes: a `long`, a pointer, or a 64-bit size for options above 30000.

@@ -1,5 +1,5 @@
 {
-    "name": "ghul-http",
+    "name": "ghul-net",
     "kind": "library",
     "targets": ["llvm"],
     "sources": ["src/**/*.ghul"],

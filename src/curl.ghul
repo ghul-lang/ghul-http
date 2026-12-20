@@ -1,6 +1,6 @@
 @@suppress("unsafe-pointer")
 
-namespace Http is
+namespace Net.Http is
     use Collections.LIST
     use Collections.MAP
     use Ghul.Pipes
@@ -232,7 +232,7 @@ namespace Http is
                 if !request.headers[name]? then list = _list_append(list, "{name}:") fi
             od
 
-            if !request.headers["User-Agent"]? then list = _list_append(list, "User-Agent: ghul-http") fi
+            if !request.headers["User-Agent"]? then list = _list_append(list, "User-Agent: ghul-net") fi
 
             return list
         si

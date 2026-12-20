@@ -1,5 +1,5 @@
 use default
-use Http
+use Net.Http
 
 // Prints the status, headers and text of each address given.
 entry(args: string[]) -> Concurrency.Future is

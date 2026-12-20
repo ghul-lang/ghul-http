@@ -1,4 +1,4 @@
-namespace Http is
+namespace Net.Http is
     /// What a server sent back. A server that refuses a request still sends a
     /// response, so check `is_success` or `status`.
     class Response(status: int public, headers: Headers public, bytes: ubyte[] public) is

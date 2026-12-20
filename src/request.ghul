@@ -1,4 +1,4 @@
-namespace Http is
+namespace Net.Http is
     /// What to ask a server for. Set the properties a request needs, then pass
     /// it to `send`.
     class Request(url: string public) is
@@ -6,7 +6,7 @@ namespace Http is
         method: string public
 
         /// The headers to send. A request without a `User-Agent` sends
-        /// `ghul-http`.
+        /// `ghul-net`.
         headers: Headers
 
         /// What to send after the headers, or null to send only those.

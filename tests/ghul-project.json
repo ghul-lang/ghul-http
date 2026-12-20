@@ -1,11 +1,11 @@
 {
-    "name": "ghul-http-tests",
+    "name": "ghul-net-tests",
     "kind": "program",
     "targets": ["llvm"],
     "sources": ["program.ghul"],
     "dependencies": {
         "ghul-runtime": { "version": ">=63.11.0" },
-        "ghul-http": { "path": ".." }
+        "ghul-net": { "path": ".." }
     },
     "llvm": { "link-mode": "dynamic" },
     "test": {
