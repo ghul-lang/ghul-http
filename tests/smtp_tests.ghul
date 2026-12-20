@@ -1,0 +1,232 @@
+use default
+use Concurrency.Future
+use Net.Smtp
+
+client_of(server: SMTP_SERVER) -> Client is
+    let client = Client("localhost")
+    client.port = server.port
+    client.security = Security.NONE
+
+    return client
+si
+
+// Whatever encoded words a header has, decoded.
+decoded(header: string) -> string is
+    let words = header.split("?=") |> filter(word => word.contains("=?utf-8?B?")) |> map(word => word.substring(word.last_index_of('?') + 1))
+
+    return [Text.Encoding.utf8.get_string(Text.from_base64(word)!) for word in words] |> string()
+si
+
+body_of(message: string) -> string => message.substring(message.index_of("\n\n") + 2)
+
+@test()
+a_message_is_sent_to_everybody() is
+    Concurrency.run(() -> Future is
+        let server = await start_smtp_server()
+        let message = Message("Ann Lee <ann@example.com>", ["bob@example.com", "Cat <cat@example.com>"], "Lunch", "At one?\n.\n..and a half\n")
+
+        message.cc = ["dan@example.com"]
+        message.bcc = ["eve@example.com"]
+        message.headers.add("Reply-To", "lunch@example.com")
+        (await client_of(server).send(message))!
+
+        let sent = server.messages[0]
+
+        assert server.commands |> any(c => c.starts_with("MAIL FROM:<ann@example.com>"))
+        assert server.commands |> filter(c => c.starts_with("RCPT")) |> map(c => c.substring(8).trim()) |> join(" ") =~
+            "<bob@example.com> <cat@example.com> <dan@example.com> <eve@example.com>"
+        assert sent.contains("From: Ann Lee <ann@example.com>\nTo: bob@example.com,\n Cat <cat@example.com>\nCc: dan@example.com\nSubject: Lunch\n") else sent
+        assert sent.contains("\nReply-To: lunch@example.com\n") else sent
+        assert sent.contains("\nMessage-ID: <") /\ sent.contains("@example.com>\n") else sent
+        assert sent.starts_with("Date: ") else sent
+        assert !sent.contains("eve") else sent
+        assert body_of(sent) =~ "At one?\n.\n..and a half\n" else sent
+    si)
+si
+
+@test()
+text_that_is_not_ascii_arrives_whole() is
+    Concurrency.run(() -> Future is
+        let server = await start_smtp_server()
+        let subject = "Déjeuner à midi 😀😀😀😀😀😀😀😀😀😀😀😀😀, ça va ?"
+        let text = "{repeat("café 😀 ", 40) |> string()}\nfin"
+
+        (await client_of(server).send(Message("\"Zoë, A.\" <zoe@example.com>", "bob@example.com", subject, text)))!
+
+        let sent = server.messages[0]
+        let subject_at = sent.index_of("Subject: ")
+
+        assert decoded(sent.substring(subject_at, sent.index_of("Message-ID") - subject_at)) =~ subject else sent
+        assert decoded(sent.substring(0, sent.index_of("\nTo: "))) =~ "Zoë, A." else sent
+        assert sent.contains("Content-Transfer-Encoding: base64\n") else sent
+        assert sent |> all(c => c < '\u0080')
+        assert sent.split(['\n']) |> all(line => line.length <= 76) else sent
+        assert Text.Encoding.utf8.get_string(Text.from_base64(body_of(sent))!) =~ text.replace("\n", "\r\n")
+    si)
+si
+
+@test()
+a_name_is_quoted_if_it_has_to_be() is
+    Concurrency.run(() -> Future is
+        let server = await start_smtp_server()
+
+        (await client_of(server).send(Message("Lee, Ann <ann@example.com>", "\"O'Neil, B.\" <bob@example.com>", "Hi", "")))!
+
+        assert server.messages[0].contains("From: \"Lee, Ann\" <ann@example.com>\nTo: \"O'Neil, B.\" <bob@example.com>\n") else server.messages[0]
+    si)
+si
+
+@test()
+a_header_replaces_the_usual_one() is
+    Concurrency.run(() -> Future is
+        let server = await start_smtp_server()
+        let message = Message("ann@example.com", "bob@example.com", "Hi", "<p>Hello</p>")
+
+        message.headers.set("content-type", "text/html; charset=utf-8")
+        (await client_of(server).send(message))!
+
+        assert server.messages[0].contains("content-type: text/html; charset=utf-8\n")
+        assert !server.messages[0].contains("text/plain")
+    si)
+si
+
+@test()
+a_message_that_would_be_misread_is_not_sent() is
+    Concurrency.run(() -> Future is
+        let server = await start_smtp_server()
+        let client = client_of(server)
+        let to = "bob@example.com"
+
+        let bad_header = Message(to, to, "Hi", "")
+        bad_header.headers.add("X-Note", "a\r\nBcc: eve@example.com")
+
+        let shows_bcc = Message(to, to, "Hi", "")
+        shows_bcc.headers.add("BCC", "eve@example.com")
+
+        let bad = [
+            Message(to, to, "Hi\r\nBcc: eve@example.com", ""),
+            Message("ann@example.com>\r\nRCPT TO:<eve@example.com", to, "Hi", ""),
+            Message(to, "nowhere", "Hi", ""),
+            Message(to, "a@b.com, c@d.com", "Hi", ""),
+            Message(to, ARRAY[string]([]), "Hi", ""),
+            bad_header,
+            shows_bcc
+        ]
+
+        for message in bad do assert !(await client.send(message))? else message.subject od
+        assert server.commands.count == 0
+    si)
+si
+
+@test()
+a_refused_address_is_an_error_with_the_reply() is
+    Concurrency.run(() -> Future is
+        let server = await start_smtp_server()
+        let result = await client_of(server).send(Message("ann@example.com", ["bob@example.com", "nobody@example.com"], "Hi", ""))
+
+        assert "{result}".contains("550 no such user here") else "{result}"
+        assert server.messages.count == 0
+    si)
+si
+
+@test()
+a_user_signs_in() is
+    Concurrency.run(() -> Future is
+        let server = await start_smtp_server()
+        let client = client_of(server)
+
+        server.sign_in = Text.Encoding.utf8.get_bytes("\u0000me\u0000secret") |> ARRAY() |> Text.to_base64()
+        client.user = "me"
+        client.password = "secret"
+        (await client.send(Message("me@example.com", "bob@example.com", "Hi", "")))!
+        assert server.messages.count == 1
+
+        client.password = "guess"
+        let result = await client.send(Message("me@example.com", "bob@example.com", "Hi", ""))
+        assert "{result}".contains("PERMISSION_DENIED") else "{result}"
+        assert server.messages.count == 1
+    si)
+si
+
+@test()
+a_server_that_cannot_encrypt_is_not_used_unless_asked() is
+    Concurrency.run(() -> Future is
+        let server = await start_smtp_server()
+        let client = Client("localhost")
+
+        client.port = server.port
+        client.user = "me"
+        client.password = "secret"
+
+        assert !(await client.send(Message("me@example.com", "bob@example.com", "Hi", "")))?
+        assert server.count_of("AUTH") == 0 /\ server.count_of("MAIL") == 0
+    si)
+si
+
+@test()
+a_connection_is_upgraded_before_signing_in() is
+    Concurrency.run(() -> Future is
+        let tls = await start_tls_relay()
+        let server = await start_smtp_server(tls)
+        let client = Client("localhost")
+
+        server.sign_in = Text.Encoding.utf8.get_bytes("\u0000me\u0000secret") |> ARRAY() |> Text.to_base64()
+        client.port = server.port
+        client.user = "me"
+        client.password = "secret"
+        client.trusted_certificates = tls.certificate
+
+        let result = await client.send(Message("me@example.com", "bob@example.com", "Hi", "Hello"))
+        tls.stop()
+
+        assert result? else "{result} {server.commands}"
+        
+        // the goodbye can still be on its way
+        let commands = server.commands |> map(c => c.split([' ', ':'])[0]) |> join(" ")
+        assert commands.starts_with("EHLO STARTTLS EHLO AUTH MAIL RCPT DATA") else commands
+        assert body_of(server.messages[0]) =~ "Hello\n"
+    si)
+si
+
+@test()
+a_certificate_that_is_not_trusted_stops_the_message() is
+    Concurrency.run(() -> Future is
+        let tls = await start_tls_relay()
+        let server = await start_smtp_server(tls)
+        let client = Client("localhost")
+
+        client.port = server.port
+
+        let result = await client.send(Message("me@example.com", "bob@example.com", "Hi", "Hello"))
+        tls.stop()
+
+        assert !result?
+        assert server.count_of("MAIL") == 0
+    si)
+si
+
+@test()
+a_connection_can_use_tls_from_the_start() is
+    Concurrency.run(() -> Future is
+        let tls = await start_tls_relay()
+        let server = await start_smtp_server()
+        let front = (await Net.Tcp.listen(Net.Endpoint(Net.Address.LOOPBACK, 0)))!
+        let client = Client("localhost")
+
+        client.security = Security.TLS
+        client.port = front.endpoint.port
+        client.trusted_certificates = tls.certificate
+
+        Concurrency.detach((() -> Future is
+            let connection = use (await front.accept())!
+            (await tls.greet())!
+            await tls.relay(connection, (source, sink) -> Future is await server.converse(source, sink, false) si)
+        si)())
+
+        let result = await client.send(Message("me@example.com", "bob@example.com", "Hi", "Hello"))
+        tls.stop()
+
+        assert result? else "{result} {server.commands}"
+        assert server.messages.count == 1
+    si)
+si

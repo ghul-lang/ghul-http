@@ -1,0 +1,152 @@
+use default
+use Net
+use Concurrency.Future
+
+// An FTP server that holds its files in memory, for as many connections as
+// are made, and keeps the commands it was sent.
+class FTP_SERVER is
+    _listener: Tcp.Listener
+    _tls: TLS_RELAY?
+    files: MAP[string, string]
+    commands: LIST[string]
+    port: int => _listener.endpoint.port
+
+    // The user name and password to accept, as "name password".
+    sign_in: string public
+
+    // With a relay, the server can switch to TLS, and hands the rest of the
+    // connection to the relay.
+    init(listener: Tcp.Listener, tls: TLS_RELAY?) is
+        _listener = listener
+        _tls = tls
+        files = MAP[string, string]()
+        commands = LIST[string]()
+        sign_in = ""
+        Concurrency.detach(_serve())
+    si
+
+    stop() is _listener.close() si
+
+    // How many times a command was sent.
+    count_of(command: string) -> int => commands |> count(c => c.starts_with(command))
+
+    _serve() -> Future is
+        while let connection: Tcp.Connection = (await _listener.accept()) ?? null do
+            Concurrency.detach(_greet(connection))
+        od
+    si
+
+    _under(directory: string, path: string) -> string =>
+        if path.starts_with("/") then path
+        elif path =~ ".." then
+            let parent = directory.substring(0, directory.last_index_of('/')) in if parent =~ "" then "/" else parent fi
+        elif directory =~ "/" then "/{path}"
+        else "{directory}/{path}"
+        fi
+
+    _has_directory(path: string) -> bool =>
+        path =~ "/" \/ (files.keys |> any(name => name.starts_with("{path}/")))
+
+    _names_in(directory: string) -> string[] is
+        let start = if directory =~ "/" then "/" else "{directory}/" fi
+
+        return
+            files.keys
+                |> filter(name => name.starts_with(start))
+                |> map(name => name.substring(start.length).split(['/'])[0])
+                |> sort()
+                |> SET()
+                |> list()
+    si
+
+    _greet(connection: Tcp.Connection) -> Future is
+        use connection
+
+        (await connection.send("220 ready\r\n"))!
+
+        if await _converse(connection, connection) then
+            await _tls!.relay(connection, (source, sink) -> Future is await _converse(source, sink) si)
+        fi
+    si
+
+    // Talks to a client until it leaves, or asks for TLS, which returns true.
+    _converse(source: IO.Receiver, sink: IO.Sender) -> Future[bool] is
+        let directory mut = "/home"
+        let user mut = ""
+        let data: Tcp.Listener? mut = null
+
+        while let line: string = (await source.receive_line()) ?? null do
+            commands.add(line)
+
+            let space = line.index_of(' ')
+            let command = if space < 0 then line else line.substring(0, space) fi
+            let rest = if space < 0 then "" else line.substring(space + 1) fi
+            let path = _under(directory, rest)
+
+            let reply: string =
+                case command
+                when "USER" then user = rest; "331 password?"
+                when "PASS" then
+                    if sign_in =~ "" \/ sign_in =~ "{user} {rest}" then "230 signed in" else "530 wrong password" fi
+                when "PWD" then "257 \"{directory}\""
+                when "CWD" then if _has_directory(path) then directory = path; "250 changed" else "550 no such directory" fi
+                when "AUTH" then if _tls? then "234 go ahead" else "502 not known here" fi
+                when "PBSZ", "PROT" then "200 ok"
+                when "TYPE" then "200 type set"
+                when "EPSV" then
+                    data = (await Tcp.listen(Endpoint(Address.LOOPBACK, 0)))!
+                    "229 listening (|||{data.endpoint.port}|)"
+                when "SIZE" then if files.contains_key(path) then "213 {files[path].length}" else "550 no such file" fi
+                when "NLST" then
+                    await _give(sink, data!, _names_in(directory) |> map(name => "{name}\r\n") |> string())
+                when "RETR" then
+                    if files.contains_key(path) then await _give(sink, data!, files[path]) else "550 no such file" fi
+                when "STOR" then files[path] = await _take(sink, data!); "226 stored"
+                when "QUIT" then "221 goodbye"
+                else "502 not known here"
+                esac
+
+            if !(await sink.send("{reply}\r\n"))? then return false fi
+
+            if command =~ "QUIT" then
+                return false
+            elif command =~ "AUTH" /\ _tls? then
+                return true
+            fi
+        od
+
+        return false
+    si
+
+    _give(sink: IO.Sender, data: Tcp.Listener, text: string) -> Future[string] is
+        (await sink.send("150 here it comes\r\n"))!
+
+        let transfer = use (await data.accept())!
+        (await transfer.send(text))!
+        data.close()
+
+        return "226 sent"
+    si
+
+    _take(sink: IO.Sender, data: Tcp.Listener) -> Future[string] is
+        (await sink.send("150 send it\r\n"))!
+
+        let transfer = use (await data.accept())!
+        let text = (await transfer.receive_all())!
+        data.close()
+
+        return text
+    si
+si
+
+start_ftp_server() -> Future[FTP_SERVER] => start_ftp_server(null)
+
+start_ftp_server(tls: TLS_RELAY?) -> Future[FTP_SERVER] is
+    let server = FTP_SERVER((await Tcp.listen(Endpoint(Address.LOOPBACK, 0)))!, tls)
+
+    server.files["/home/notes.txt"] = "line one\r\nline two\n"
+    server.files["/home/photos/cat.jpg"] = "cat"
+    server.files["/pub/a b%c;type=i.txt"] = "odd name"
+
+    return server
+si

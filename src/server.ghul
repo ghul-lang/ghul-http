@@ -1,0 +1,65 @@
+// What the Ftp and Smtp clients share.
+namespace GhulNet is
+    use Collections.LIST
+    use Ghul.Pipes
+    use IO.Error
+
+    class SERVER is
+        // What is wrong with `host` as the name of a server, or null.
+        problem_with(host: string) -> string? static =>
+            if host =~ "" \/ (host |> any(c => c <= ' ' \/ "/\\@?#%".contains(c))) then
+                "'{host |> map(c => if c < ' ' then ' ' else c fi) |> string()}' isn't the name of a server"
+            else
+                null
+            fi
+
+        // The start of an address for `host`, with the brackets a version 6
+        // address needs.
+        address(scheme: string, host: string, port: int) -> string static =>
+            if host.contains(':') /\ !host.starts_with("[") then
+                "{scheme}://[{host}]:{port}/"
+            else
+                "{scheme}://{host}:{port}/"
+            fi
+
+        // `path` as part of an address, every character kept as it is.
+        encoded(path: string) -> string static =>
+            Text.Encoding.utf8.get_bytes(path) |> map(_encoded) |> string()
+
+        _encoded(byte: ubyte) -> string static is
+            let c = char(byte)
+
+            let is_plain =
+                (c >= 'a' /\ c <= 'z') \/ (c >= 'A' /\ c <= 'Z') \/ (c >= '0' /\ c <= '9') \/
+                "-._~/".contains(c)
+
+            return if is_plain then "{c}" else "%{byte:X2}" fi
+        si
+
+        has_control(text: string) -> bool static => text |> any(c => c < ' ' \/ c == '\u007F')
+
+        // Why the server ended a transfer with `code`: in its own words, if it
+        // refused something.
+        refusal(transfer: TRANSFER, code: int, host: string) -> Error static is
+            let reply = transfer.last_line
+            // curl gives one of these if the server said no.
+            let refused =
+                (reply.starts_with("4") \/ reply.starts_with("5")) /\
+                (
+                    [
+                        CURL.UNEXPECTED_REPLY, CURL.ACCESS_DENIED, CURL.COULD_NOT_RETRIEVE, CURL.COULD_NOT_UPLOAD,
+                        CURL.COULD_NOT_SEND, CURL.COULD_NOT_RECEIVE, CURL.FILE_NOT_FOUND
+                    ] |> any(refusal => refusal == code)
+                )
+
+            return
+                if code == CURL.SIGN_IN_REFUSED then
+                    Error.PERMISSION_DENIED(host)
+                elif refused then
+                    Error.OTHER(reply)
+                else
+                    transfer.failure(code, host)
+                fi
+        si
+    si
+si

@@ -1,0 +1,135 @@
+namespace Net.Http is
+    use Ghul.Pipes
+    use Ghul.Result
+    use GhulNet.CURL
+    use GhulNet.TRANSFER
+    use IO.Error
+
+    // Sends a request through curl.
+    class _SENDER is
+        send(request: Request) -> Result[Response, Error] static is
+            if let problem = _problem(request) then
+                return Result.ERROR(Error.OTHER(problem))
+            fi
+
+            let handle = CURL.open()
+            let transfer = TRANSFER(handle)
+            let headers mut = Headers()
+
+            // A redirect's headers, and those of an interim response, come
+            // before the final response's: each response starts with its
+            // status line.
+            transfer.on_line = (line: string) is
+                if line.starts_with("HTTP/") then
+                    headers = Headers()
+                    return
+                fi
+
+                let colon = line.index_of(':')
+
+                if colon > 0 then
+                    headers.add(line.substring(0, colon), line.substring(colon + 1).trim())
+                fi
+            si
+
+            try
+                _configure(transfer, request)
+
+                let code = transfer.perform()
+
+                if code != 0 then return Result.ERROR(transfer.failure(code, request.url)) fi
+
+                let status = int(transfer.info(CURL.RESPONSE_CODE))
+
+                return Result.OK(Response(status, headers, transfer.received |> ARRAY()))
+            finally
+                transfer.dispose()
+                CURL.close(handle)
+            yrt
+        si
+
+        // What stops a request being sent as it was written: a line break
+        // in a header would start another header, and C reads text as far as
+        // a zero character.
+        _problem(request: Request) -> string? static is
+            let breaks = (text: string) => text |> any(c => c == '\r' \/ c == '\n' \/ c == '\u0000')
+
+            for header in request.headers do
+                if breaks(header.name) \/ header.name.contains(':') then
+                    return "a header's name can't contain a colon or a line break"
+                elif breaks(header.value) then
+                    return "the header {header.name} can't contain a line break"
+                fi
+            od
+
+            if breaks(request.method) \/ request.method.contains(' ') then
+                return "a method can't contain a space or a line break"
+            elif breaks(request.url) then
+                return "an address can't contain a line break"
+            fi
+
+            return null
+        si
+
+        _configure(transfer: TRANSFER, request: Request) static is
+            transfer.set(CURL.PROTOCOLS, CURL.HTTP_AND_HTTPS)
+            transfer.set(CURL.REDIRECT_PROTOCOLS, CURL.HTTP_AND_HTTPS)
+            transfer.set(CURL.URL, request.url)
+            transfer.set(CURL.TIMEOUT_MS, long(request.timeout_ms))
+            transfer.set_list(CURL.HTTP_HEADER, _headers_of(request))
+
+            if request.follow_redirects then transfer.set(CURL.FOLLOW_LOCATION, CURL.OBEY_STATUS) fi
+
+            // Every encoding this libcurl can undo.
+            if !request.headers["Accept-Encoding"]? then transfer.set(CURL.ACCEPT_ENCODING, "") fi
+
+            _set_method(transfer, request)
+
+            if let request.user then transfer.set(CURL.USER_NAME, user) fi
+            if let request.password then transfer.set(CURL.PASSWORD, password) fi
+            if let request.trusted_certificates then transfer.set(CURL.CA_FILE, trusted_certificates) fi
+
+            if let request.client_certificate then
+                transfer.set(CURL.SSL_CERTIFICATE, client_certificate)
+                transfer.set(CURL.SSL_KEY, request.client_key ?? client_certificate)
+            fi
+
+            if let request.client_key_password then transfer.set(CURL.KEY_PASSWORD, client_key_password) fi
+        si
+
+        _set_method(transfer: TRANSFER, request: Request) static is
+            let body = request.body
+
+            if body? \/ request.method =~ "POST" then
+                let bytes = (body ?? []) |> ARRAY()
+
+                transfer.set(CURL.POST, 1L)
+                transfer.set(CURL.POST_FIELD_SIZE, long(bytes.count))
+                transfer.set(CURL.COPY_POST_FIELDS, bytes)
+            fi
+
+            case request.method
+            when "HEAD" then transfer.set(CURL.NO_BODY, 1L)
+            when "GET" then if body? then transfer.set(CURL.CUSTOM_REQUEST, "GET") fi
+            when "POST" then
+            else transfer.set(CURL.CUSTOM_REQUEST, request.method)
+            esac
+        si
+
+        _headers_of(request: Request) -> string{} static is
+            // A header with nothing after the semicolon is sent empty, and
+            // one with nothing after the colon is left out.
+            for header in request.headers do
+                yield if header.value =~ "" then "{header.name};" else "{header.name}: {header.value}" fi
+            od
+
+            // curl would otherwise label a body it wasn't told about as a
+            // form, and wait for leave to send a large one.
+            for name in ["Content-Type", "Expect"] do
+                if !request.headers[name]? then yield "{name}:" fi
+            od
+
+            if !request.headers["User-Agent"]? then yield "User-Agent: ghul-net" fi
+        si
+    si
+si

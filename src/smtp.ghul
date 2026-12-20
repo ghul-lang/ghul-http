@@ -1,0 +1,115 @@
+namespace Net.Smtp is
+    use Concurrency.Future
+    use Ghul.Pipes
+    use Ghul.Result
+    use GhulNet.CURL
+    use GhulNet.SERVER
+    use GhulNet.TRANSFER
+    use IO.Error
+
+    /// Whether a connection to a mail server is encrypted.
+    enum Security is
+        /// The connection isn't encrypted, so anything on the way can read the
+        /// password and the message.
+        NONE,
+
+        /// The client connects, then switches to TLS before it signs in. A
+        /// server that can't switch is an error.
+        UPGRADE,
+
+        /// The connection uses TLS from the start.
+        TLS
+    si
+
+    /// Sends email through a mail server. It makes a connection for each
+    /// message, so messages can be sent at the same time.
+    class Client(host: string public) is
+        _port: int?
+
+        /// Whether to encrypt the connection: `UPGRADE` unless you set it.
+        security: Security public
+
+        /// The port to connect to, unless you set it: 587, 465 if `security`
+        /// is `TLS`, or 25 if it is `NONE`.
+        port: int public =>
+            _port ??
+            case security
+            when Security.TLS then 465
+            when Security.NONE then 25
+            else 587
+            esac,
+            = value is _port = value si
+
+        /// The user name to sign in with, or null not to sign in.
+        user: string? public
+
+        /// The password that goes with `user`.
+        password: string? public
+
+        /// How long sending a message can take, in milliseconds, including the
+        /// time to connect: 30 seconds unless you set it. Zero waits as long
+        /// as it takes.
+        timeout_ms: int public
+
+        /// The path of a PEM file of the certificates to trust, in place of
+        /// the system's own.
+        trusted_certificates: string? public
+
+        /// A client that doesn't sign in.
+        ///
+        /// - host: the name or address of the mail server
+        init(..) is
+            security = Security.UPGRADE
+            timeout_ms = 30_000
+        si
+
+        /// Sends a message. It completes once the server has accepted the
+        /// message, which doesn't mean that it has been delivered.
+        ///
+        /// - message: what to send. Don't change it until this completes
+        ///
+        /// If the server refuses any of the addresses, it isn't sent to the
+        /// others. The result is then `IO.Error.OTHER` with the server's reply.
+        send(message: Message) -> Future[Result[unit, Error]] =>
+            Concurrency.start(() => Future.from_result(_send(message)))
+
+        // What stops the message being sent as it was asked for.
+        _problem(message: Message) -> string? =>
+            if let problem = SERVER.problem_with(host) then
+                problem
+            elif password? /\ !user? then
+                "a password needs a user name"
+            else
+                _FORMAT.problem_with(message)
+            fi
+
+        _send(message: Message) -> Result[unit, Error] is
+            if let problem = _problem(message) then return Result.ERROR(Error.OTHER(problem)) fi
+
+            let handle = CURL.open()
+            let transfer = TRANSFER(handle)
+
+            try
+                transfer.set(CURL.PROTOCOLS, CURL.SMTP_AND_SMTPS)
+                transfer.set(CURL.URL, SERVER.address(if security == Security.TLS then "smtps" else "smtp" fi, host, port))
+                transfer.set(CURL.TIMEOUT_MS, long(timeout_ms))
+
+                if security == Security.UPGRADE then transfer.set(CURL.USE_TLS, CURL.REQUIRE_TLS) fi
+                if let name = user then transfer.set(CURL.USER_NAME, name) fi
+                if let secret = password then transfer.set(CURL.PASSWORD, secret) fi
+                if let file = trusted_certificates then transfer.set(CURL.CA_FILE, file) fi
+
+                transfer.set(CURL.MAIL_FROM, _FORMAT.mailbox(message.from))
+                transfer.set_list(CURL.MAIL_RECIPIENTS, _FORMAT.recipients_of(message) |> map(_FORMAT.mailbox))
+                transfer.upload(Text.Encoding.utf8.get_bytes(_FORMAT.text_of(message)))
+
+                let code = transfer.perform()
+
+                return if code == 0 then Result.OK(unit()) else Result.ERROR(SERVER.refusal(transfer, code, host)) fi
+            finally
+                transfer.dispose()
+                CURL.close(handle)
+            yrt
+        si
+    si
+si

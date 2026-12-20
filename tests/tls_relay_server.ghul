@@ -1,0 +1,64 @@
+use default
+use Net
+use Concurrency.Future
+
+// The TLS end of one connection, run by the openssl command, which passes
+// what it decrypts to its own output and sends its input.
+class TLS_RELAY(_certificates: CERTIFICATES, port: int, _child: Process.Child) is
+    certificate: string => _certificates.certificate
+
+    // Carries an encrypted connection to openssl, and has the conversation in
+    // it with `talk`.
+    relay(connection: Tcp.Connection, talk: (IO.Receiver, IO.Sender) -> Future) -> Future is
+        let encrypted = use await connect_when_ready(port)
+
+        Concurrency.detach(_copy(connection, encrypted))
+        Concurrency.detach(_copy(encrypted, connection))
+
+        await talk(_child.output, _child.input)
+    si
+
+    // Says the server is ready, for a connection that starts encrypted.
+    greet() -> Future[Ghul.Result[unit, IO.Error]] => _child.input.send("220 ready\r\n")
+
+    stop() is
+        _child.kill()
+        _certificates.delete()
+    si
+
+    _copy(source: Tcp.Connection, sink: Tcp.Connection) -> Future is
+        while ((await source.receive()) ?? 0) > 0 do
+            let bytes = (await source.receive_bytes(source.input.count))!
+            if !(await sink.send(bytes!))? then return fi
+        od
+    si
+si
+
+// Connects to a port that a program is about to listen on.
+connect_when_ready(port: int) -> Future[Tcp.Connection] is
+    for attempt in 0..100 do
+        if let connection: Tcp.Connection = (await Tcp.connect(Endpoint(Address.LOOPBACK, port))) ?? null then
+            return connection
+        fi
+
+        await Concurrency.sleep(50)
+    od
+
+    throw Ghul.Exception("nothing is listening on {port}")
+si
+
+start_tls_relay() -> Future[TLS_RELAY] is
+    let certificates = await make_certificates()
+
+    // openssl doesn't say which port it chose if it is asked to be quiet
+    let listener = (await Tcp.listen(Endpoint(Address.LOOPBACK, 0)))!
+    let port = listener.endpoint.port
+    listener.close()
+
+    let child = (await Process.start(Process.Command("openssl", [
+        "s_server", "-quiet", "-accept", "127.0.0.1:{port}", "-naccept", "1",
+        "-cert", certificates.certificate, "-key", certificates.key
+    ]).discarding_error()))!
+
+    return TLS_RELAY(certificates, port, child)
+si

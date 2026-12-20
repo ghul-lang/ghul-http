@@ -32,5 +32,5 @@ namespace Net.Http is
     /// that or the response takes too long, and `OTHER` for anything else,
     /// such as a certificate that isn't trusted.
     send(request: Request) -> Future[Result[Response, IO.Error]] =>
-        Concurrency.start(() => Future.from_result(_CURL.send(request)))
+        Concurrency.start(() => Future.from_result(_SENDER.send(request)))
 si

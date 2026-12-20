@@ -1,0 +1,174 @@
+// Writes a message as it is sent: RFC 5322, with MIME for text that isn't
+// plain ASCII.
+namespace Net.Smtp is
+    use Collections.LIST
+    use Ghul.Pipes
+
+    class _FORMAT is
+        // What stops a message being sent as it was written, or null. A line
+        // break in a header would start another one.
+        problem_with(message: Message) -> string? static is
+            let recipients = recipients_of(message)
+
+            if recipients |> count() == 0 then return "the message isn't addressed to anybody" fi
+
+            for address in [message.from] ++ recipients do
+                if !_is_address(address) then
+                    return "'{address |> map(c => if c < ' ' then ' ' else c fi) |> string()}' isn't an address"
+                fi
+            od
+
+            if _has_control(message.subject) then return "a subject can't contain a line break" fi
+
+            for header in message.headers do
+                let name = header.name
+
+                if name =~ "" \/ (name |> any(c => c <= ' ' \/ c > '~' \/ c == ':')) then
+                    return "a header's name can't contain a space, a colon or a line break"
+                elif _has_control(header.value) then
+                    return "the header {name} can't contain a line break"
+                elif name.to_lower_invariant() =~ "bcc" then
+                    return "a Bcc header would show who it names: use `bcc`"
+                elif name.to_lower_invariant() =~ "content-transfer-encoding" then
+                    return "the client chooses the Content-Transfer-Encoding"
+                fi
+            od
+
+            return null
+        si
+
+        recipients_of(message: Message) -> string{} static => message.to ++ message.cc ++ message.bcc
+
+        // The part of an address that the server is given, in its brackets.
+        mailbox(address: string) -> string static is
+            let trimmed = address.trim()
+            let open = trimmed.last_index_of('<')
+
+            return if open >= 0 then trimmed.substring(open) else "<{trimmed}>" fi
+        si
+
+        // The whole message, with CRLF line endings.
+        text_of(message: Message) -> string static is
+            let body = message.text.replace("\r\n", "\n").replace("\r", "\n")
+
+            // Servers have to accept lines of up to 998 characters.
+            let is_plain =
+                body |> all(c => c < '\u0080' /\ c != '\u0000') /\
+                body.split(['\n']) |> all(line => line.length <= 998)
+
+            let headers = [
+                ("Date", "{Time.DateTime.utc_now.to_string("ddd, dd MMM yyyy HH:mm:ss")} +0000"),
+                ("From", _shown(message.from)),
+                ("To", _list(message.to)),
+                ("Cc", _list(message.cc)),
+                ("Subject", _encoded(message.subject)),
+                ("Message-ID", _new_id(message.from)),
+                ("MIME-Version", "1.0"),
+                ("Content-Type", "text/plain; charset=utf-8")
+            ]
+
+            let result = Text.StringBuilder()
+
+            for (name, value) in headers do
+                if value !~ "" /\ !message.headers[name]? then result.append("{name}: {value}\r\n") fi
+            od
+
+            for header in message.headers do
+                result.append("{header.name}: {_encoded(header.value)}\r\n")
+            od
+
+            result.append("Content-Transfer-Encoding: {if is_plain then "7bit" else "base64" fi}\r\n\r\n")
+
+            if is_plain then
+                result.append(body.replace("\n", "\r\n"))
+            else
+                let encoded = _base64(body.replace("\n", "\r\n"))
+
+                let start mut = 0
+
+                while start < encoded.length do
+                    if start > 0 then result.append("\r\n") fi
+                    result.append(encoded.substring(start, Ghul.Math.min(76, encoded.length - start)))
+                    start = start + 76
+                od
+            fi
+
+            if !body.ends_with("\n") \/ !is_plain then result.append("\r\n") fi
+
+            return result.to_string()
+        si
+
+        _list(addresses: string[]) -> string static => addresses |> map(_shown) |> join(",\r\n ")
+
+        // An address as a header has it, with any name before it quoted or
+        // encoded if it has to be.
+        _shown(address: string) -> string static is
+            let open = address.last_index_of('<')
+
+            if open < 0 then return address.trim() fi
+
+            let name = address.substring(0, open).trim()
+
+            return
+                if name =~ "" then
+                    mailbox(address)
+                elif _needs_encoding(name) then
+                    "{_encoded(name.trim(['"']))} {mailbox(address)}"
+                elif name.starts_with("\"") \/ name |> all(c => c.is_letter_or_digit \/ " -'_".contains(c)) then
+                    "{name} {mailbox(address)}"
+                else
+                    "\"{name.replace("\\", "\\\\").replace("\"", "\\\"")}\" {mailbox(address)}"
+                fi
+        si
+
+        _is_address(address: string) -> bool static is
+            let box = mailbox(address)
+
+            if _has_control(address) \/ !box.ends_with(">") then return false fi
+
+            let inner = box.substring(1, box.length - 2)
+            let at = inner.last_index_of('@')
+
+            return
+                at > 0 /\ at < inner.length - 1 /\
+                (inner |> all(c => c > ' ' /\ c <= '~' /\ !"<>(),;:\\\"[]".contains(c)))
+        si
+
+        _has_control(text: string) -> bool static => text |> any(c => c < ' ' \/ c == '\u007F')
+
+        _needs_encoding(text: string) -> bool static =>
+            text.length > 900 \/ text.contains("=?") \/ (text |> any(c => c > '~'))
+
+        // A header's value, as encoded words if it isn't short plain ASCII. A
+        // word can be 75 characters long, and can't split a character.
+        _encoded(text: string) -> string static is
+            if !_needs_encoding(text) then return text fi
+
+            let words = LIST[string]()
+            let start mut = 0
+
+            while start < text.length do
+                let count mut = Ghul.Math.min(12, text.length - start)
+
+                if start + count < text.length /\ text[start + count - 1].is_high_surrogate then
+                    count = count + 1
+                fi
+
+                words.add("=?utf-8?B?{_base64(text.substring(start, count))}?=")
+                start = start + count
+            od
+
+            return words |> join("\r\n ")
+        si
+
+        _base64(text: string) -> string static => Text.Encoding.utf8.get_bytes(text) |> ARRAY() |> Text.to_base64()
+
+        _new_id(from: string) -> string static is
+            let random = Ghul.Random()
+            let digits = 0..4 |> map(i => "{random.next():x8}") |> string()
+            let box = mailbox(from)
+
+            return "<{digits}{box.substring(box.last_index_of('@'))}"
+        si
+    si
+si

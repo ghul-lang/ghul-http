@@ -1,0 +1,40 @@
+namespace Net.Smtp is
+    use Ghul.Pipes
+
+    /// An email message. Each address is either `ann@example.com` or
+    /// `Ann Lee <ann@example.com>`.
+    ///
+    /// - from: the sender's address
+    /// - to: the addresses to send it to
+    /// - subject: the subject line
+    /// - text: the body, as plain text
+    class Message(from: string public, to: string[] public, subject: string public, text: string public) is
+        /// The addresses to send a copy to.
+        cc: string[] public
+
+        /// The addresses to send a copy to without telling the others.
+        bcc: string[] public
+
+        /// Any other headers to send, such as `Reply-To`. One that has the
+        /// name of a header the client writes, such as `Content-Type`,
+        /// replaces it.
+        headers: Net.Http.Headers
+
+        /// A message without any copies.
+        init(..) is
+            cc = []
+            bcc = []
+            headers = Net.Http.Headers()
+        si
+
+        /// A message to one address.
+        ///
+        /// - from: the sender's address
+        /// - to: the address to send it to
+        /// - subject: the subject line
+        /// - text: the body, as plain text
+        init(from: string, to: string, subject: string, text: string) is
+            init(from, [to], subject, text)
+        si
+    si
+si
