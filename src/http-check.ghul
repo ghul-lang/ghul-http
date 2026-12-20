@@ -1,0 +1,28 @@
+namespace Net.Http is
+    use Ghul.Pipes
+
+    class _CHECK is
+        // What stops a request being sent as it was written: a line break
+        // in a header would start another header, and C reads text as far as
+        // a zero character.
+        problem_with(request: Request) -> string? static is
+            let breaks = (text: string) => text |> any(c => c == '\r' \/ c == '\n' \/ c == '\u0000')
+
+            for header in request.headers do
+                if breaks(header.name) \/ header.name.contains(':') then
+                    return "a header's name can't contain a colon or a line break"
+                elif breaks(header.value) then
+                    return "the header {header.name} can't contain a line break"
+                fi
+            od
+
+            if breaks(request.method) \/ request.method.contains(' ') then
+                return "a method can't contain a space or a line break"
+            elif breaks(request.url) then
+                return "an address can't contain a line break"
+            fi
+
+            return null
+        si
+    si
+si

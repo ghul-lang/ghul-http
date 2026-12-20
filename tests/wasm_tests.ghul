@@ -1,0 +1,39 @@
+@@IF.wasm()
+
+use default
+use Concurrency.Future
+
+// What a WebAssembly program can't do is an error, not a failure to build.
+
+is_unsupported[T](result: Ghul.Result[T, IO.Error]) -> bool =>
+    if let failed: Ghul.Result.ERROR[T, IO.Error] = result then isa IO.Error.UNSUPPORTED(failed.error) else false fi
+
+@test()
+ftp_is_unsupported() is
+    Concurrency.run(() -> Future is
+        let client = use Net.Ftp.Client("127.0.0.1")
+
+        assert is_unsupported(await client.list())
+        assert is_unsupported(await client.upload("notes.txt", [1ub]))
+    si)
+si
+
+@test()
+email_is_unsupported() is
+    Concurrency.run(() -> Future is
+        let message = Net.Smtp.Message("ann@example.com", "bob@example.com", "Lunch", "At one?")
+
+        assert is_unsupported(await Net.Smtp.Client("127.0.0.1").send(message))
+    si)
+si
+
+@test()
+choosing_certificates_is_unsupported() is
+    Concurrency.run(() -> Future is
+        let request = Net.Http.Request("https://127.0.0.1/")
+
+        request.trusted_certificates = "trusted.pem"
+
+        assert is_unsupported(await Net.Http.send(request))
+    si)
+si

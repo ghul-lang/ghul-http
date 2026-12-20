@@ -1,0 +1,63 @@
+@@IF.not.wasm()
+
+namespace Net.Ftp is
+    use Ghul.Pipes
+    use Ghul.Result
+    use GhulNet.CURL
+    use GhulNet.SERVER
+    use GhulNet.TRANSFER
+    use IO.Error
+
+    partial Client is
+        _open() -> word => CURL.open()
+
+        _close_handle() is CURL.close(_handle) si
+
+        _run(path: string, is_directory: bool, task: _TASK, bytes: ubyte[]) -> Result[ARRAY[ubyte], Error] is
+            let transfer = use TRANSFER(_handle)
+
+            transfer.endpoint = _endpoint
+            transfer.set(CURL.PROTOCOLS, CURL.FTP_AND_FTPS)
+            transfer.set(CURL.PATH_AS_IS, 1L)
+            transfer.set(CURL.URL, _address(_full(path), is_directory))
+            transfer.set(CURL.TIMEOUT_MS, long(timeout_ms))
+
+            if security == Security.UPGRADE then transfer.set(CURL.USE_TLS, CURL.REQUIRE_TLS) fi
+            if let name = user then transfer.set(CURL.USER_NAME, name) fi
+            if let secret = password then transfer.set(CURL.PASSWORD, secret) fi
+            if let file = trusted_certificates then transfer.set(CURL.CA_FILE, file) fi
+
+            case task
+            when _TASK.CHANGE_DIRECTORY then transfer.set(CURL.NO_BODY, 1L)
+            when _TASK.LIST then transfer.set(CURL.NAMES_ONLY, 1L)
+            when _TASK.DOWNLOAD then
+            when _TASK.UPLOAD then transfer.upload(bytes)
+            esac
+
+            let code = transfer.perform()
+            _endpoint = transfer.endpoint
+
+            if code == 0 then return Result.OK(transfer.received |> ARRAY()) fi
+
+            let is_missing =
+                code == CURL.FILE_NOT_FOUND \/
+                (
+                    (code == CURL.ACCESS_DENIED \/ code == CURL.COULD_NOT_RETRIEVE) /\
+                    transfer.last_line.starts_with("550")
+                )
+
+            return Result.ERROR(if is_missing then Error.NOT_FOUND(path) else SERVER.refusal(transfer, code, host) fi)
+        si
+
+        // In an address, the path starts from the directory the server starts
+        // in, unless its first character is an encoded slash.
+        _address(path: string, is_directory: bool) -> string is
+            let encoded mut = SERVER.encoded(path)
+
+            if encoded.starts_with("/") then encoded = "%2F{encoded.substring(1)}" fi
+            if is_directory /\ encoded !~ "" /\ !encoded.ends_with("/") then encoded = "{encoded}/" fi
+
+            return "{SERVER.address(if security == Security.TLS then "ftps" else "ftp" fi, host, port)}{encoded}"
+        si
+    si
+si

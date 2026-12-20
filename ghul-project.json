@@ -1,10 +1,10 @@
 {
     "name": "ghul-net",
     "kind": "library",
-    "targets": ["llvm"],
+    "targets": ["llvm", "wasm"],
     "sources": ["src/**/*.ghul"],
     "dependencies": {
-        "ghul-runtime": { "version": ">=63.11.0" }
+        "ghul-runtime": { "version": ">=63.13.0" }
     },
     "llvm": {
         "native": {

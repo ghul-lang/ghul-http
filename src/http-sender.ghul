@@ -1,4 +1,7 @@
+@@IF.not.wasm()
+
 namespace Net.Http is
+    use Concurrency.Future
     use Ghul.Pipes
     use Ghul.Result
     use GhulNet.CURL
@@ -7,11 +10,10 @@ namespace Net.Http is
 
     // Sends a request through curl.
     class _SENDER is
-        send(request: Request) -> Result[Response, Error] static is
-            if let problem = _problem(request) then
-                return Result.ERROR(Error.OTHER(problem))
-            fi
+        send(request: Request) -> Future[Result[Response, Error]] static =>
+            Concurrency.start(() => Future.from_result(_send(request)))
 
+        _send(request: Request) -> Result[Response, Error] static is
             let handle = CURL.open()
             let transfer = TRANSFER(handle)
             let headers mut = Headers()
@@ -46,29 +48,6 @@ namespace Net.Http is
                 transfer.dispose()
                 CURL.close(handle)
             yrt
-        si
-
-        // What stops a request being sent as it was written: a line break
-        // in a header would start another header, and C reads text as far as
-        // a zero character.
-        _problem(request: Request) -> string? static is
-            let breaks = (text: string) => text |> any(c => c == '\r' \/ c == '\n' \/ c == '\u0000')
-
-            for header in request.headers do
-                if breaks(header.name) \/ header.name.contains(':') then
-                    return "a header's name can't contain a colon or a line break"
-                elif breaks(header.value) then
-                    return "the header {header.name} can't contain a line break"
-                fi
-            od
-
-            if breaks(request.method) \/ request.method.contains(' ') then
-                return "a method can't contain a space or a line break"
-            elif breaks(request.url) then
-                return "an address can't contain a line break"
-            fi
-
-            return null
         si
 
         _configure(transfer: TRANSFER, request: Request) static is

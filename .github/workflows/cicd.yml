@@ -69,9 +69,36 @@ jobs:
       working-directory: examples/fetch
       run: ghul build --target llvm
 
+  wasm-tests:
+    name: wasm tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+    - uses: actions/checkout@v7
+
+    # WebAssembly GC is on by default from Node.js 22.
+    - name: Set up Node.js
+      uses: actions/setup-node@v7
+      with:
+        node-version: '24'
+
+    - name: Install ghul
+      run: |
+        curl -fsSL --retry 5 https://raw.githubusercontent.com/ghul-lang/ghul-cli/main/install.sh | sh
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+    - name: Run the tests
+      working-directory: tests
+      run: ghul test --target wasm
+
+    - name: Build the example
+      working-directory: examples/fetch
+      run: ghul build --target wasm
+
   create-release:
     name: Create release
-    needs: [version, tests]
+    needs: [version, tests, wasm-tests]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: ${{ github.event_name == 'push' }}

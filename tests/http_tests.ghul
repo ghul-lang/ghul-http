@@ -58,8 +58,8 @@ a_body_without_a_type_is_not_called_a_form() is
         let sent = server.requests[0]
 
         assert sent.starts_with("PUT / HTTP/1.1\n") else sent
-        assert sent.contains("Content-Length: 3\n") else sent
-        assert !sent.contains("Content-Type") else sent
+        assert sent.to_lower_invariant().contains("content-length: 3\n") else sent
+        assert !sent.to_lower_invariant().contains("content-type") else sent
     si)
 si
 
@@ -80,7 +80,8 @@ headers_are_sent_in_place_of_the_usual_ones() is
         assert sent.contains("User-Agent: tester\n") else sent
         assert !sent.contains("ghul-net") else sent
         assert sent.contains("X-Empty:\n") else sent
-        assert sent.contains("X-Twice: one\nX-Twice: two\n") else sent
+        // The two mean the same, and which is sent depends on the target.
+        assert sent.contains("X-Twice: one\nX-Twice: two\n") \/ sent.contains("X-Twice: one, two\n") else sent
     si)
 si
 
@@ -188,7 +189,12 @@ si
 @test()
 nothing_listening_is_refused() is
     Concurrency.run(() -> Future is
-        let response = await get("http://127.0.0.1:1/")
+        let listener = (await Net.Tcp.listen(Net.Endpoint(Net.Address.LOOPBACK, 0)))!
+        let url = "http://127.0.0.1:{listener.endpoint.port}/"
+
+        listener.close()
+
+        let response = await get(url)
 
         if let failed: Ghul.Result.ERROR[Response, IO.Error] = response then
             assert isa IO.Error.REFUSED(failed.error) else "{failed.error}"

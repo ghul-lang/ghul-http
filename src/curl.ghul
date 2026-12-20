@@ -1,3 +1,5 @@
+@@IF.not.wasm()
+
 @@suppress("unsafe-pointer")
 
 // What the protocols share: the system's libcurl, and one transfer by it.

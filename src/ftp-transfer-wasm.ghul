@@ -1,0 +1,15 @@
+@@IF.wasm()
+
+namespace Net.Ftp is
+    use Ghul.Result
+    use IO.Error
+
+    partial Client is
+        _open() -> word => 0w
+
+        _close_handle() is si
+
+        _run(path: string, is_directory: bool, task: _TASK, bytes: ubyte[]) -> Result[ARRAY[ubyte], Error] =>
+            Result.ERROR(Error.UNSUPPORTED("a WebAssembly program can't use FTP"))
+    si
+si

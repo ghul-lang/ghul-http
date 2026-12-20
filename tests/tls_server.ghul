@@ -1,3 +1,5 @@
+@@IF.not.wasm()
+
 use default
 use Concurrency.Future
 

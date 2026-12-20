@@ -2,9 +2,7 @@ namespace Net.Ftp is
     use Concurrency.Future
     use Ghul.Pipes
     use Ghul.Result
-    use GhulNet.CURL
     use GhulNet.SERVER
-    use GhulNet.TRANSFER
     use IO.Error
 
     /// Whether a connection to an FTP server is encrypted.
@@ -21,6 +19,14 @@ namespace Net.Ftp is
         TLS
     si
 
+    // What a call asks the server to do.
+    enum _TASK is
+        CHANGE_DIRECTORY,
+        LIST,
+        DOWNLOAD,
+        UPLOAD
+    si
+
     /// Lists, downloads and uploads the files on an FTP server.
     ///
     /// The client connects when it is first used, and keeps the connection
@@ -30,6 +36,8 @@ namespace Net.Ftp is
     /// A path that starts with a slash is a full path. Any other path starts
     /// from the directory last given to `change_directory`, or from the one
     /// the server starts in.
+    ///
+    /// In a WebAssembly program, every call is `IO.Error.UNSUPPORTED`.
     class Client(host: string public): Ghul.Disposable is
         _handle: word
         _is_open: bool
@@ -66,7 +74,7 @@ namespace Net.Ftp is
         ///
         /// - host: the name or address of the server
         init(..) is
-            _handle = CURL.open()
+            _handle = _open()
             _is_open = true
             _busy = Concurrency.Mutex()
             _directory = ""
@@ -80,7 +88,7 @@ namespace Net.Ftp is
         /// The result is `IO.Error.NOT_FOUND` if the server doesn't have the
         /// directory, and later paths then start from the same place as before.
         change_directory(path: string) -> Future[Result[unit, Error]] is
-            (await _transfer(path, true, transfer => transfer.set(CURL.NO_BODY, 1L)))!
+            (await _transfer(path, true, _TASK.CHANGE_DIRECTORY, []))!
             _directory = _full(path)
 
             return Result.OK(unit())
@@ -97,7 +105,7 @@ namespace Net.Ftp is
         /// The result is `IO.Error.NOT_FOUND` if the server doesn't have the
         /// directory.
         list(path: string) -> Future[Result[string[], Error]] is
-            let bytes = (await _transfer(path, true, transfer => transfer.set(CURL.NAMES_ONLY, 1L)))!
+            let bytes = (await _transfer(path, true, _TASK.LIST, []))!
 
             let names =
                 Text.Encoding.utf8.get_string(bytes).split(['\n'])
@@ -115,7 +123,7 @@ namespace Net.Ftp is
         /// The result is `IO.Error.NOT_FOUND` if the server doesn't have the
         /// file, or doesn't let this user read it.
         download(path: string) -> Future[Result[ubyte[], Error]] is
-            let bytes = (await _transfer(path, false, (transfer: TRANSFER) is si))!
+            let bytes = (await _transfer(path, false, _TASK.DOWNLOAD, []))!
 
             return Result.OK(bytes)
         si
@@ -128,7 +136,7 @@ namespace Net.Ftp is
         /// The result is `IO.Error.NOT_FOUND` if the server doesn't have the
         /// directory.
         upload(path: string, bytes: ubyte[]) -> Future[Result[unit, Error]] is
-            (await _transfer(path, false, transfer => transfer.upload(bytes)))!
+            (await _transfer(path, false, _TASK.UPLOAD, bytes))!
 
             return Result.OK(unit())
         si
@@ -142,7 +150,7 @@ namespace Net.Ftp is
 
             if _is_open then
                 _is_open = false
-                await Concurrency.start(() => (CURL.close(_handle); Future.from_result(unit())))
+                await Concurrency.start(() => (_close_handle(); Future.from_result(unit())))
             fi
 
             _busy.release()
@@ -159,7 +167,7 @@ namespace Net.Ftp is
                 "{_directory}/{path}"
             fi
 
-        _transfer(path: string, is_directory: bool, prepare: (TRANSFER) -> void) -> Future[Result[ARRAY[ubyte], Error]] is
+        _transfer(path: string, is_directory: bool, task: _TASK, bytes: ubyte[]) -> Future[Result[ARRAY[ubyte], Error]] is
             await _busy.acquire()
 
             try
@@ -167,7 +175,7 @@ namespace Net.Ftp is
 
                 if let problem = _problem(path, is_directory) then return Result.ERROR(Error.OTHER(problem)) fi
 
-                return await Concurrency.start(() => Future.from_result(_run(path, is_directory, prepare)))
+                return await Concurrency.start(() => Future.from_result(_run(path, is_directory, task, bytes)))
             finally
                 _busy.release()
             yrt
@@ -190,47 +198,5 @@ namespace Net.Ftp is
             else
                 null
             fi
-
-        _run(path: string, is_directory: bool, prepare: (TRANSFER) -> void) -> Result[ARRAY[ubyte], Error] is
-            let transfer = use TRANSFER(_handle)
-
-            transfer.endpoint = _endpoint
-            transfer.set(CURL.PROTOCOLS, CURL.FTP_AND_FTPS)
-            transfer.set(CURL.PATH_AS_IS, 1L)
-            transfer.set(CURL.URL, _address(_full(path), is_directory))
-            transfer.set(CURL.TIMEOUT_MS, long(timeout_ms))
-
-            if security == Security.UPGRADE then transfer.set(CURL.USE_TLS, CURL.REQUIRE_TLS) fi
-            if let name = user then transfer.set(CURL.USER_NAME, name) fi
-            if let secret = password then transfer.set(CURL.PASSWORD, secret) fi
-            if let file = trusted_certificates then transfer.set(CURL.CA_FILE, file) fi
-
-            prepare(transfer)
-
-            let code = transfer.perform()
-            _endpoint = transfer.endpoint
-
-            if code == 0 then return Result.OK(transfer.received |> ARRAY()) fi
-
-            let is_missing =
-                code == CURL.FILE_NOT_FOUND \/
-                (
-                    (code == CURL.ACCESS_DENIED \/ code == CURL.COULD_NOT_RETRIEVE) /\
-                    transfer.last_line.starts_with("550")
-                )
-
-            return Result.ERROR(if is_missing then Error.NOT_FOUND(path) else SERVER.refusal(transfer, code, host) fi)
-        si
-
-        // In an address, the path starts from the directory the server starts
-        // in, unless its first character is an encoded slash.
-        _address(path: string, is_directory: bool) -> string is
-            let encoded mut = SERVER.encoded(path)
-
-            if encoded.starts_with("/") then encoded = "%2F{encoded.substring(1)}" fi
-            if is_directory /\ encoded !~ "" /\ !encoded.ends_with("/") then encoded = "{encoded}/" fi
-
-            return "{SERVER.address(if security == Security.TLS then "ftps" else "ftp" fi, host, port)}{encoded}"
-        si
     si
 si
