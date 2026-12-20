@@ -181,6 +181,8 @@ namespace Net.Ftp is
                 "a path can't contain a line break or other control character"
             elif !is_directory /\ (path =~ "" \/ path.ends_with("/")) then
                 "'{path}' isn't the path of a file"
+            elif SERVER.has_control(user ?? "") \/ SERVER.has_control(password ?? "") then
+                "a user name or password can't contain a line break or other control character"
             elif password? /\ !user? then
                 "a password needs a user name"
             elif password? /\ !_security? then

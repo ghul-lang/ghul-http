@@ -6,6 +6,7 @@ use Concurrency.Future
 // are made, and keeps the commands it was sent.
 class FTP_SERVER is
     _listener: Tcp.Listener
+    _tls: TLS_RELAY?
     files: MAP[string, string]
     commands: LIST[string]
     port: int => _listener.endpoint.port
@@ -13,8 +14,11 @@ class FTP_SERVER is
     // The user name and password to accept, as "name password".
     sign_in: string public
 
-    init(listener: Tcp.Listener) is
+    // With a relay, the server can switch to TLS, and hands the rest of the
+    // connection to the relay.
+    init(listener: Tcp.Listener, tls: TLS_RELAY?) is
         _listener = listener
+        _tls = tls
         files = MAP[string, string]()
         commands = LIST[string]()
         sign_in = ""
@@ -28,7 +32,7 @@ class FTP_SERVER is
 
     _serve() -> Future is
         while let connection: Tcp.Connection = (await _listener.accept()) ?? null do
-            Concurrency.detach(_converse(connection))
+            Concurrency.detach(_greet(connection))
         od
     si
 
@@ -55,16 +59,23 @@ class FTP_SERVER is
                 |> list()
     si
 
-    _converse(connection: Tcp.Connection) -> Future is
+    _greet(connection: Tcp.Connection) -> Future is
         use connection
 
+        (await connection.send("220 ready\r\n"))!
+
+        if await _converse(connection, connection) then
+            await _tls!.relay(connection, (source, sink) -> Future is await _converse(source, sink) si)
+        fi
+    si
+
+    // Talks to a client until it leaves, or asks for TLS, which returns true.
+    _converse(source: IO.Receiver, sink: IO.Sender) -> Future[bool] is
         let directory mut = "/home"
         let user mut = ""
         let data: Tcp.Listener? mut = null
 
-        (await connection.send("220 ready\r\n"))!
-
-        while let line = (await connection.receive_line())! do
+        while let line = (await source.receive_line())! do
             commands.add(line)
 
             let space = line.index_of(' ')
@@ -79,28 +90,36 @@ class FTP_SERVER is
                     if sign_in =~ "" \/ sign_in =~ "{user} {rest}" then "230 signed in" else "530 wrong password" fi
                 when "PWD" then "257 \"{directory}\""
                 when "CWD" then if _has_directory(path) then directory = path; "250 changed" else "550 no such directory" fi
+                when "AUTH" then if _tls? then "234 go ahead" else "502 not known here" fi
+                when "PBSZ", "PROT" then "200 ok"
                 when "TYPE" then "200 type set"
                 when "EPSV" then
                     data = (await Tcp.listen(Endpoint(Address.LOOPBACK, 0)))!
                     "229 listening (|||{data.endpoint.port}|)"
                 when "SIZE" then if files.contains_key(path) then "213 {files[path].length}" else "550 no such file" fi
                 when "NLST" then
-                    await _give(connection, data!, _names_in(directory) |> map(name => "{name}\r\n") |> string())
+                    await _give(sink, data!, _names_in(directory) |> map(name => "{name}\r\n") |> string())
                 when "RETR" then
-                    if files.contains_key(path) then await _give(connection, data!, files[path]) else "550 no such file" fi
-                when "STOR" then files[path] = await _take(connection, data!); "226 stored"
+                    if files.contains_key(path) then await _give(sink, data!, files[path]) else "550 no such file" fi
+                when "STOR" then files[path] = await _take(sink, data!); "226 stored"
                 when "QUIT" then "221 goodbye"
                 else "502 not known here"
                 esac
 
-            (await connection.send("{reply}\r\n"))!
+            (await sink.send("{reply}\r\n"))!
 
-            if command =~ "QUIT" then return fi
+            if command =~ "QUIT" then
+                return false
+            elif command =~ "AUTH" /\ _tls? then
+                return true
+            fi
         od
+
+        return false
     si
 
-    _give(connection: Tcp.Connection, data: Tcp.Listener, text: string) -> Future[string] is
-        (await connection.send("150 here it comes\r\n"))!
+    _give(sink: IO.Sender, data: Tcp.Listener, text: string) -> Future[string] is
+        (await sink.send("150 here it comes\r\n"))!
 
         let transfer = use (await data.accept())!
         (await transfer.send(text))!
@@ -109,8 +128,8 @@ class FTP_SERVER is
         return "226 sent"
     si
 
-    _take(connection: Tcp.Connection, data: Tcp.Listener) -> Future[string] is
-        (await connection.send("150 send it\r\n"))!
+    _take(sink: IO.Sender, data: Tcp.Listener) -> Future[string] is
+        (await sink.send("150 send it\r\n"))!
 
         let transfer = use (await data.accept())!
         let text = (await transfer.receive_all())!
@@ -120,8 +139,10 @@ class FTP_SERVER is
     si
 si
 
-start_ftp_server() -> Future[FTP_SERVER] is
-    let server = FTP_SERVER((await Tcp.listen(Endpoint(Address.LOOPBACK, 0)))!)
+start_ftp_server() -> Future[FTP_SERVER] => start_ftp_server(null)
+
+start_ftp_server(tls: TLS_RELAY?) -> Future[FTP_SERVER] is
+    let server = FTP_SERVER((await Tcp.listen(Endpoint(Address.LOOPBACK, 0)))!, tls)
 
     server.files["/home/notes.txt"] = "line one\r\nline two\n"
     server.files["/home/photos/cat.jpg"] = "cat"

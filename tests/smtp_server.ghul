@@ -1,0 +1,99 @@
+use default
+use Net
+use Concurrency.Future
+
+// A mail server that keeps the messages it is sent, and the commands.
+class SMTP_SERVER is
+    _listener: Tcp.Listener
+    _tls: TLS_RELAY?
+    commands: LIST[string]
+    messages: LIST[string]
+    port: int => _listener.endpoint.port
+
+    // The base64 of "\0name\0password" to accept.
+    sign_in: string public
+
+    // With a relay, the server can switch to TLS, and hands the rest of the
+    // connection to the relay.
+    init(listener: Tcp.Listener, tls: TLS_RELAY?) is
+        _listener = listener
+        _tls = tls
+        commands = LIST[string]()
+        messages = LIST[string]()
+        sign_in = ""
+        Concurrency.detach(_serve())
+    si
+
+    count_of(command: string) -> int => commands |> count(c => c.starts_with(command))
+
+    _serve() -> Future is
+        while let connection: Tcp.Connection = (await _listener.accept()) ?? null do
+            Concurrency.detach(_greet(connection))
+        od
+    si
+
+    _greet(connection: Tcp.Connection) -> Future is
+        use connection
+
+        (await connection.send("220 ready\r\n"))!
+
+        if await converse(connection, connection, _tls?) then
+            await _tls!.relay(connection, (source, sink) -> Future is await converse(source, sink, false) si)
+        fi
+    si
+
+    // Talks to a client until it leaves, or asks for TLS, which returns true.
+    converse(source: IO.Receiver, sink: IO.Sender, can_upgrade: bool) -> Future[bool] is
+        // a client that doesn't trust the certificate breaks the connection
+        while let line: string = (await source.receive_line()) ?? null do
+            commands.add(line)
+
+            let command = line.split([' ', ':'])[0]
+
+            let reply =
+                case command
+                when "EHLO" then
+                    "250-hello\r\n{if can_upgrade then "250-STARTTLS\r\n" else "" fi}{if sign_in =~ "" then "" else "250-AUTH PLAIN\r\n" fi}250 HELP"
+                when "STARTTLS" then "220 go ahead"
+                when "AUTH" then
+                    (await sink.send("334 \r\n"))!
+                    if ((await source.receive_line())! ?? "") =~ sign_in then "235 signed in" else "535 wrong password" fi
+                when "MAIL" then "250 ok"
+                when "RCPT" then if line.contains("nobody@") then "550 no such user here" else "250 ok" fi
+                when "DATA" then "354 send it"
+                when "QUIT" then "221 goodbye"
+                else "502 not known here"
+                esac
+
+            (await sink.send("{reply}\r\n"))!
+
+            if command =~ "QUIT" then
+                return false
+            elif command =~ "STARTTLS" then
+                return true
+            elif command =~ "DATA" then
+                messages.add(await _read_message(source))
+                (await sink.send("250 taken\r\n"))!
+            fi
+        od
+
+        return false
+    si
+
+    _read_message(source: IO.Receiver) -> Future[string] is
+        let text = Text.StringBuilder()
+
+        while let line = (await source.receive_line())! do
+            if line =~ "." then break fi
+            text.append("{if line.starts_with(".") then line.substring(1) else line fi}\n")
+        od
+
+        return text.to_string()
+    si
+si
+
+start_smtp_server() -> Future[SMTP_SERVER] =>
+    SMTP_SERVER((await Tcp.listen(Endpoint(Address.LOOPBACK, 0)))!, null)
+
+start_smtp_server(tls: TLS_RELAY) -> Future[SMTP_SERVER] =>
+    SMTP_SERVER((await Tcp.listen(Endpoint(Address.LOOPBACK, 0)))!, tls)

@@ -6,27 +6,34 @@ use Concurrency.Future
 // the connection.
 class TLS_SERVER is
     _child: Process.Child
-    _directory: string
+    _certificates: CERTIFICATES
 
     url: string
-    certificate: string => "{_directory}/server.pem"
-    key: string => "{_directory}/server.key"
+    certificate: string => _certificates.certificate
+    key: string => _certificates.key
 
-    init(child: Process.Child, directory: string, port: string) is
+    init(child: Process.Child, certificates: CERTIFICATES, port: string) is
         _child = child
-        _directory = directory
+        _certificates = certificates
         url = "https://localhost:{port}/"
     si
 
     stop() is
         _child.kill()
-        IO.Directory.delete(_directory, true)
+        _certificates.delete()
     si
 si
 
-// Starts the server. If `asks_for_certificate` is true, it refuses a client
-// that doesn't present the server's own certificate.
-start_tls_server(asks_for_certificate: bool) -> Future[TLS_SERVER] is
+// A certificate for localhost and its private key, in a directory of their
+// own.
+class CERTIFICATES(_directory: string) is
+    certificate: string => "{_directory}/server.pem"
+    key: string => "{_directory}/server.key"
+
+    delete() is IO.Directory.delete(_directory, true) si
+si
+
+make_certificates() -> Future[CERTIFICATES] is
     let directory = "{IO.Path.get_temp_path()}/ghul-net-{Ghul.Random().next(1_000_000_000)}"
     IO.Directory.create_directory(directory)
 
@@ -38,9 +45,17 @@ start_tls_server(asks_for_certificate: bool) -> Future[TLS_SERVER] is
 
     assert made.exit_code == 0 else made.error
 
+    return CERTIFICATES(directory)
+si
+
+// Starts the server. If `asks_for_certificate` is true, it refuses a client
+// that doesn't present the server's own certificate.
+start_tls_server(asks_for_certificate: bool) -> Future[TLS_SERVER] is
+    let certificates = await make_certificates()
+
     let checks: string[] =
         if asks_for_certificate then
-            ["-Verify", "1", "-verify_return_error", "-CAfile", "{directory}/server.pem"]
+            ["-Verify", "1", "-verify_return_error", "-CAfile", certificates.certificate]
         else
             []
         fi
@@ -48,7 +63,7 @@ start_tls_server(asks_for_certificate: bool) -> Future[TLS_SERVER] is
     let command =
         Process.Command("openssl", [
             "s_server", "-accept", "localhost:0", "-www",
-            "-cert", "{directory}/server.pem", "-key", "{directory}/server.key"
+            "-cert", certificates.certificate, "-key", certificates.key
         ] ++ checks).without_input().discarding_error()
 
     let child = (await Process.start(command))!
@@ -56,7 +71,7 @@ start_tls_server(asks_for_certificate: bool) -> Future[TLS_SERVER] is
     // it says "ACCEPT 127.0.0.1:41234" once it is listening
     while let line = (await child.output.receive_line())! do
         if line.starts_with("ACCEPT") then
-            return TLS_SERVER(child, directory, line.substring(line.last_index_of(':') + 1))
+            return TLS_SERVER(child, certificates, line.substring(line.last_index_of(':') + 1))
         fi
     od
 

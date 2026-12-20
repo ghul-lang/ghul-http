@@ -92,9 +92,13 @@ namespace GhulNet is
 
         COULD_NOT_RESOLVE_HOST: int static => 6
         COULD_NOT_CONNECT: int static => 7
+        UNEXPECTED_REPLY: int static => 8
         ACCESS_DENIED: int static => 9
         COULD_NOT_RETRIEVE: int static => 19
+        COULD_NOT_UPLOAD: int static => 25
         OPERATION_TIMED_OUT: int static => 28
+        COULD_NOT_SEND: int static => 55
+        COULD_NOT_RECEIVE: int static => 56
         SIGN_IN_REFUSED: int static => 67
         FILE_NOT_FOUND: int static => 78
 
@@ -147,7 +151,7 @@ namespace GhulNet is
         // What is called with each header line, or line of a server's reply.
         on_line: (string) -> void public
 
-        // The last line `on_line` was called with.
+        // The last line `on_line` was called with, apart from a goodbye.
         last_line: string
 
         // What the transfer last tried to connect to.
@@ -280,7 +284,8 @@ namespace GhulNet is
             let transfer = TRANSFERS.get(int(id))
             let line = Text.Encoding.utf8.get_string(_bytes_at(data, size * count) |> ARRAY()).trim()
 
-            transfer.last_line = line
+            // curl says goodbye after a refusal, and 221 is the reply to that.
+            if !line.starts_with("221") then transfer.last_line = line fi
             transfer.on_line(line)
 
             return size * count

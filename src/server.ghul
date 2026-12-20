@@ -42,16 +42,20 @@ namespace GhulNet is
         // refused something.
         refusal(transfer: TRANSFER, code: int, host: string) -> Error static is
             let reply = transfer.last_line
-            let refused = reply.starts_with("4") \/ reply.starts_with("5")
-
-            let is_connection =
-                code == CURL.COULD_NOT_RESOLVE_HOST \/ code == CURL.COULD_NOT_CONNECT \/
-                code == CURL.OPERATION_TIMED_OUT
+            // curl gives one of these if the server said no.
+            let refused =
+                (reply.starts_with("4") \/ reply.starts_with("5")) /\
+                (
+                    [
+                        CURL.UNEXPECTED_REPLY, CURL.ACCESS_DENIED, CURL.COULD_NOT_RETRIEVE, CURL.COULD_NOT_UPLOAD,
+                        CURL.COULD_NOT_SEND, CURL.COULD_NOT_RECEIVE, CURL.FILE_NOT_FOUND
+                    ] |> any(refusal => refusal == code)
+                )
 
             return
                 if code == CURL.SIGN_IN_REFUSED then
                     Error.PERMISSION_DENIED(host)
-                elif refused /\ !is_connection then
+                elif refused then
                     Error.OTHER(reply)
                 else
                     transfer.failure(code, host)
