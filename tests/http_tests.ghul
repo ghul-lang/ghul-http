@@ -1,6 +1,6 @@
 use default
 use Concurrency.Future
-use Http
+use Net.Http
 
 @test()
 a_get_gives_the_status_headers_and_body() is
@@ -14,7 +14,7 @@ a_get_gives_the_status_headers_and_body() is
         assert response.headers["x-kind"] =~ "plain"
         assert !response.headers["X-Missing"]?
         assert server.requests[0].starts_with("GET /page?q=1 HTTP/1.1\n") else server.requests[0]
-        assert server.requests[0].contains("User-Agent: ghul-http\n") else server.requests[0]
+        assert server.requests[0].contains("User-Agent: ghul-net\n") else server.requests[0]
     si)
 si
 
@@ -78,7 +78,7 @@ headers_are_sent_in_place_of_the_usual_ones() is
         let sent = server.requests[0]
 
         assert sent.contains("User-Agent: tester\n") else sent
-        assert !sent.contains("ghul-http") else sent
+        assert !sent.contains("ghul-net") else sent
         assert sent.contains("X-Empty:\n") else sent
         assert sent.contains("X-Twice: one\nX-Twice: two\n") else sent
     si)

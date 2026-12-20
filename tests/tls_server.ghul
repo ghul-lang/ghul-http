@@ -27,7 +27,7 @@ si
 // Starts the server. If `asks_for_certificate` is true, it refuses a client
 // that doesn't present the server's own certificate.
 start_tls_server(asks_for_certificate: bool) -> Future[TLS_SERVER] is
-    let directory = "{IO.Path.get_temp_path()}/ghul-http-{Ghul.Random().next(1_000_000_000)}"
+    let directory = "{IO.Path.get_temp_path()}/ghul-net-{Ghul.Random().next(1_000_000_000)}"
     IO.Directory.create_directory(directory)
 
     let made = (await Process.run(Process.Command("openssl", [

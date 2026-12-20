@@ -1,4 +1,4 @@
-# ghul-http
+# ghul-net
 
 An HTTP client for [ghūl](https://ghul.dev) programs. It fetches `http` and
 `https` addresses.
@@ -8,7 +8,7 @@ A program that uses it runs on Linux, as a native executable, and needs
 
 ## using it
 
-`ghul-http` is a source library: the `ghul` command fetches it and compiles it
+`ghul-net` is a source library: the `ghul` command fetches it and compiles it
 into your program. Name it in your `ghul-project.json`, and link dynamically so
 that the program can use the system's `libcurl`:
 
@@ -19,9 +19,9 @@ that the program can use the system's `libcurl`:
     "sources": ["*.ghul"],
     "dependencies": {
         "ghul-runtime": { "version": ">=63.11.0" },
-        "ghul-http": {
-            "git": "https://github.com/ghul-lang/ghul-http",
-            "version": ">=0.1.0"
+        "ghul-net": {
+            "git": "https://github.com/ghul-lang/ghul-net",
+            "version": ">=0.2.0"
         }
     },
     "llvm": { "link-mode": "dynamic" }
@@ -30,13 +30,16 @@ that the program can use the system's `libcurl`:
 
 ```ghul
 use default
-use Http
+use Net.Http
 
 let response = (await get("https://example.com"))!
 
 write_line("{response.status}")
 write_line(response.text)
 ```
+
+If your program also uses the runtime's `Net`, you can write `use Net` and then
+`Http.get`.
 
 [examples/fetch](examples/fetch) fetches several addresses at once. To run it,
 run `ghul run -- https://example.com` in that directory.

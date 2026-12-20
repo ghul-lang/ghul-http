@@ -1,4 +1,4 @@
-namespace Http is
+namespace Net.Http is
     use Concurrency.Future
     use Ghul.Result
 

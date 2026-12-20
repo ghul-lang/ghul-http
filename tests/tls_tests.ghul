@@ -1,6 +1,6 @@
 use default
 use Concurrency.Future
-use Http
+use Net.Http
 
 failure(request: Request) -> Future[string] =>
     if let failed: Ghul.Result.ERROR[Response, IO.Error] = await send(request) then "{failed.error}" else "" fi
