@@ -1,0 +1,72 @@
+@@IF.wasm()
+
+namespace Net.Http is
+    use Collections.LIST
+    use Concurrency.Future
+    use Ghul.Internal.HOST_HTTP
+    use Ghul.Pipes
+    use Ghul.Result
+    use IO.Error
+
+    // Sends a request with the host's fetch.
+    class _SENDER is
+        send(request: Request) -> Future[Result[Response, Error]] static is
+            let url = if request.url.contains("://") then request.url else "http://{request.url}" fi
+
+            if let problem = _unsupported(request, url) then return Result.ERROR(problem) fi
+
+            let body = if let bytes = request.body then bytes |> ARRAY() else null fi
+            let headers = _headers_of(request) |> map(h => "{h.name}\n{h.value}") |> join("\n")
+
+            let answer =
+                (await HOST_HTTP.send(request.method, url, headers, body, request.timeout_ms, request.follow_redirects))!
+
+            try
+                let received = LIST[ubyte]()
+
+                do
+                    let piece = (await answer.read())!
+
+                    if piece.count == 0 then break fi
+                    received.add_range(piece)
+                od
+
+                let headers = Headers()
+
+                for header in answer.headers do headers.add(header.name, header.value) od
+
+                return Result.OK(Response(answer.status, headers, received |> ARRAY()))
+            finally
+                answer.release()
+            yrt
+        si
+
+        // What in a request fetch can't do.
+        _unsupported(request: Request, url: string) -> Error? static is
+            let scheme = url.substring(0, url.index_of(':')).to_lower_invariant()
+
+            return
+                if scheme !~ "http" /\ scheme !~ "https" then
+                    Error.OTHER("Protocol \"{scheme}\" not supported")
+                elif request.trusted_certificates? \/ request.client_certificate? then
+                    Error.UNSUPPORTED("a WebAssembly program can't choose certificates")
+                elif request.body? /\ (request.method =~ "GET" \/ request.method =~ "HEAD") then
+                    Error.UNSUPPORTED("a WebAssembly program can't send a body with a {request.method} request")
+                else
+                    null
+                fi
+        si
+
+        _headers_of(request: Request) -> (name: string, value: string){} static is
+            for header in request.headers do yield header od
+
+            if !request.headers["User-Agent"]? then yield (name = "User-Agent", value = "ghul-net") fi
+
+            if (request.user? \/ request.password?) /\ !request.headers["Authorization"]? then
+                let secret = Text.Encoding.utf8.get_bytes("{request.user ?? ""}:{request.password ?? ""}")
+
+                yield (name = "Authorization", value = "Basic {Text.to_base64(secret)}")
+            fi
+        si
+    si
+si

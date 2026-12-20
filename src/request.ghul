@@ -6,10 +6,11 @@ namespace Net.Http is
         method: string public
 
         /// The headers to send. A request without a `User-Agent` sends
-        /// `ghul-net`.
+        /// `ghul-net`. A browser sends its own in place of either.
         headers: Headers
 
-        /// What to send after the headers, or null to send only those.
+        /// What to send after the headers, or null to send only those. In a
+        /// WebAssembly program, a `GET` or `HEAD` can't have one.
         body: ubyte[]? public
 
         /// How long the whole request can take, in milliseconds. Zero waits
@@ -17,7 +18,7 @@ namespace Net.Http is
         timeout_ms: int public
 
         /// Whether to go on to where a redirect points. If false, the response
-        /// is the redirect itself.
+        /// is the redirect itself, or an error in a browser.
         follow_redirects: bool public
 
         /// The user name to sign in with, sent as basic authentication, or
@@ -29,11 +30,11 @@ namespace Net.Http is
         password: string? public
 
         /// The path of a PEM file of the certificates to trust, in place of
-        /// the system's own.
+        /// the system's own. A WebAssembly program can't choose them.
         trusted_certificates: string? public
 
         /// The path of a PEM file with the certificate that identifies this
-        /// program to the server.
+        /// program to the server. A WebAssembly program can't have one.
         client_certificate: string? public
 
         /// The path of a PEM file with the private key of

@@ -30,7 +30,12 @@ namespace Net.Http is
     /// `IO.Error.NOT_FOUND` if the host's name can't be found, `REFUSED` or
     /// `UNREACHABLE` if the program can't connect to the host, `TIMED_OUT` if
     /// that or the response takes too long, and `OTHER` for anything else,
-    /// such as a certificate that isn't trusted.
+    /// such as a certificate that isn't trusted. In a browser, every failure
+    /// but `TIMED_OUT` is `OTHER`.
     send(request: Request) -> Future[Result[Response, IO.Error]] =>
-        Concurrency.start(() => Future.from_result(_SENDER.send(request)))
+        if let problem = _CHECK.problem_with(request) then
+            Result.ERROR(IO.Error.OTHER(problem))
+        else
+            await _SENDER.send(request)
+        fi
 si

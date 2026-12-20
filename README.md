@@ -6,25 +6,28 @@ HTTP, FTP and email clients for [ghūl](https://ghul.dev) programs:
 - `Net.Ftp` lists, downloads and uploads the files on an FTP server
 - `Net.Smtp` sends email through a mail server
 
-A program that uses it runs on Linux, as a native executable, and needs
-`libcurl.so.4`, which most systems already have.
+A native program can use all three, on Linux. It needs `libcurl.so.4`, which
+most systems already have.
+
+A WebAssembly program can use `Net.Http`, in a browser or under Node.js. See
+[in a WebAssembly program](#in-a-webassembly-program) for what it can't do.
 
 ## using it
 
 `ghul-net` is a source library: the `ghul` command fetches it and compiles it
-into your program. Name it in your `ghul-project.json`, and link dynamically so
-that the program can use the system's `libcurl`:
+into your program. Name it in your `ghul-project.json`, and link a native
+program dynamically so that it can use the system's `libcurl`:
 
 ```json
 {
     "name": "fetch",
-    "targets": ["llvm"],
+    "targets": ["llvm", "wasm"],
     "sources": ["*.ghul"],
     "dependencies": {
-        "ghul-runtime": { "version": ">=63.11.0" },
+        "ghul-runtime": { "version": ">=63.13.0" },
         "ghul-net": {
             "git": "https://github.com/ghul-lang/ghul-net",
-            "version": ">=0.3.0"
+            "version": ">=0.4.0"
         }
     },
     "llvm": { "link-mode": "dynamic" }
@@ -45,7 +48,8 @@ If your program also uses the runtime's `Net`, you can write `use Net` and then
 `Http.get`.
 
 [examples/fetch](examples/fetch) fetches several addresses at once. To run it,
-run `ghul run -- https://example.com` in that directory.
+run `ghul run --target llvm -- https://example.com` in that directory, or use
+`--target wasm`.
 
 Every call returns a `Future`, and your program carries on until you `await` it.
 
@@ -89,6 +93,29 @@ refuses a request still sends a response, so a 404 isn't an error.
 `response.headers["Content-Type"]` is the value of a header, or null if the
 response doesn't have it. Case doesn't matter. If a header can appear more than
 once, as `Set-Cookie` can, `headers.all(name)` returns every value.
+
+## in a WebAssembly program
+
+The browser or Node.js sends the requests, so some things are different:
+
+- `trusted_certificates` and `client_certificate` are an error.
+- A `GET` or `HEAD` request can't have a body.
+- Calls to `Net.Ftp` and `Net.Smtp` compile, but their result is always an error.
+
+The error is `UNSUPPORTED` for each of these.
+
+A browser adds its own limits:
+
+- The program can only read a response if the server allows other sites' pages to
+  read it, with an `Access-Control-Allow-Origin` header. Many servers don't.
+- The browser sends its own `User-Agent`, and ignores some other headers that you
+  set, such as `Cookie`.
+- If `follow_redirects` is false, a redirect is an error.
+- The browser doesn't tell the program why a request failed, so the error is
+  `OTHER` for everything except a timeout.
+- The page has to run the program in a worker, and has to be [cross-origin
+  isolated](https://developer.mozilla.org/en-US/docs/Web/API/Window/crossOriginIsolated).
+  If it isn't, every request is `UNSUPPORTED`.
 
 ## FTP
 
@@ -175,9 +202,10 @@ If a call fails, its result is an `IO.Error`:
 | `TIMED_OUT` | the call took longer than `timeout_ms` |
 | `PERMISSION_DENIED` | an FTP or mail server refuses the user name or password |
 | `CLOSED` | you have disposed the FTP client |
+| `UNSUPPORTED` | a WebAssembly program can't make the call |
 | `OTHER` | anything else, with the server's reply if it refused something |
 
 ## tests
 
-Run `ghul test` in `tests`. The tests start their own servers, and need the
-`openssl` command.
+Run `ghul test --target llvm` and `ghul test --target wasm` in `tests`. The tests
+start their own servers, and the native ones need the `openssl` command.

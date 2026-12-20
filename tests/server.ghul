@@ -36,9 +36,9 @@ class SERVER is
 
         while let line = (await connection.receive_line())! do
             if line =~ "" then break fi
-            text.append("{line}\n")
+            text.append("{line.trim_end()}\n")
 
-            if line.starts_with("Content-Length: ") then
+            if line.to_lower_invariant().starts_with("content-length: ") then
                 length = int.parse(line.substring(16))
             fi
         od

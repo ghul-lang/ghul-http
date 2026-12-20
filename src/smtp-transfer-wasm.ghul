@@ -1,0 +1,11 @@
+@@IF.wasm()
+
+namespace Net.Smtp is
+    use Ghul.Result
+    use IO.Error
+
+    partial Client is
+        _transfer(message: Message) -> Result[unit, Error] =>
+            Result.ERROR(Error.UNSUPPORTED("a WebAssembly program can't send email"))
+    si
+si

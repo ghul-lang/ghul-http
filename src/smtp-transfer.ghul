@@ -1,0 +1,39 @@
+@@IF.not.wasm()
+
+namespace Net.Smtp is
+    use Ghul.Pipes
+    use Ghul.Result
+    use GhulNet.CURL
+    use GhulNet.SERVER
+    use GhulNet.TRANSFER
+    use IO.Error
+
+    partial Client is
+        _transfer(message: Message) -> Result[unit, Error] is
+            let handle = CURL.open()
+            let transfer = TRANSFER(handle)
+
+            try
+                transfer.set(CURL.PROTOCOLS, CURL.SMTP_AND_SMTPS)
+                transfer.set(CURL.URL, SERVER.address(if security == Security.TLS then "smtps" else "smtp" fi, host, port))
+                transfer.set(CURL.TIMEOUT_MS, long(timeout_ms))
+
+                if security == Security.UPGRADE then transfer.set(CURL.USE_TLS, CURL.REQUIRE_TLS) fi
+                if let name = user then transfer.set(CURL.USER_NAME, name) fi
+                if let secret = password then transfer.set(CURL.PASSWORD, secret) fi
+                if let file = trusted_certificates then transfer.set(CURL.CA_FILE, file) fi
+
+                transfer.set(CURL.MAIL_FROM, _FORMAT.mailbox(message.from))
+                transfer.set_list(CURL.MAIL_RECIPIENTS, _FORMAT.recipients_of(message) |> map(_FORMAT.mailbox))
+                transfer.upload(Text.Encoding.utf8.get_bytes(_FORMAT.text_of(message)))
+
+                let code = transfer.perform()
+
+                return if code == 0 then Result.OK(unit()) else Result.ERROR(SERVER.refusal(transfer, code, host)) fi
+            finally
+                transfer.dispose()
+                CURL.close(handle)
+            yrt
+        si
+    si
+si
