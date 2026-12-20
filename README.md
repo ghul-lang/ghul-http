@@ -145,7 +145,8 @@ To send a message to several addresses, pass an array of them in place of the
 one. `cc` and `bcc` are arrays too. The text can have any characters in it.
 
 A `Client` has the same properties as an FTP one, but `security` is `UPGRADE`
-unless you set it. `port` is then 587, or 465 for `TLS` and 25 for `NONE`.
+unless you set it. `port` is 587 for `UPGRADE`, 465 for `TLS` and 25 for `NONE`,
+unless you set that too.
 
 If the server refuses one of the addresses, the message isn't sent to the others.
 

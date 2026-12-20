@@ -75,7 +75,7 @@ class FTP_SERVER is
         let user mut = ""
         let data: Tcp.Listener? mut = null
 
-        while let line = (await source.receive_line())! do
+        while let line: string = (await source.receive_line()) ?? null do
             commands.add(line)
 
             let space = line.index_of(' ')
@@ -106,7 +106,7 @@ class FTP_SERVER is
                 else "502 not known here"
                 esac
 
-            (await sink.send("{reply}\r\n"))!
+            if !(await sink.send("{reply}\r\n"))? then return false fi
 
             if command =~ "QUIT" then
                 return false

@@ -65,7 +65,7 @@ class SMTP_SERVER is
                 else "502 not known here"
                 esac
 
-            (await sink.send("{reply}\r\n"))!
+            if !(await sink.send("{reply}\r\n"))? then return false fi
 
             if command =~ "QUIT" then
                 return false
