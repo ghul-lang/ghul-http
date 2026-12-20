@@ -134,7 +134,7 @@ namespace GhulNet is
 
     // One use of a curl handle. It blocks the thread it runs on. Disposing of
     // it leaves the handle open, with any connection it has, for another.
-    class TRANSFER(_handle: word) is
+    class TRANSFER(_handle: word): Ghul.Disposable is
         _id: int
         _message: ubyte ptr
         _lists: LIST[word]

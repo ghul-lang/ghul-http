@@ -1,0 +1,234 @@
+namespace Net.Ftp is
+    use Concurrency.Future
+    use Ghul.Pipes
+    use Ghul.Result
+    use GhulNet.CURL
+    use GhulNet.SERVER
+    use GhulNet.TRANSFER
+    use IO.Error
+
+    /// Whether a connection to an FTP server is encrypted.
+    enum Security is
+        /// The connection isn't encrypted, so anything on the way can read the
+        /// password and the files.
+        NONE,
+
+        /// The client connects, then switches to TLS before it signs in. A
+        /// server that can't switch is an error.
+        UPGRADE,
+
+        /// The connection uses TLS from the start.
+        TLS
+    si
+
+    /// Lists, downloads and uploads the files on an FTP server.
+    ///
+    /// The client connects when it is first used, and keeps the connection
+    /// until it is disposed. It does one thing at a time: a call made while
+    /// another is running waits for it.
+    ///
+    /// A path that starts with a slash is a full path. Any other path starts
+    /// from the directory last given to `change_directory`, or from the one
+    /// the server starts in.
+    class Client(host: string public): Ghul.Disposable is
+        _handle: word
+        _is_open: bool
+        _busy: Concurrency.Mutex
+        _endpoint: Net.Endpoint?
+        _directory: string
+        _port: int?
+        _security: Security?
+
+        /// Whether to encrypt the connection: `NONE` unless you set it. To
+        /// send a password without encryption, set it to `NONE` yourself.
+        security: Security public => _security ?? Security.NONE, = value is _security = value si
+
+        /// The port to connect to: 21, or 990 if `security` is `TLS`, unless
+        /// you set it.
+        port: int public => _port ?? if security == Security.TLS then 990 else 21 fi, = value is _port = value si
+
+        /// The user name to sign in with, or null to sign in as `anonymous`.
+        user: string? public
+
+        /// The password that goes with `user`.
+        password: string? public
+
+        /// How long each call can take, in milliseconds, including the time to
+        /// connect: 30 seconds unless you set it. Zero waits as long as it
+        /// takes.
+        timeout_ms: int public
+
+        /// The path of a PEM file of the certificates to trust, in place of
+        /// the system's own.
+        trusted_certificates: string? public
+
+        /// A client that signs in as `anonymous`.
+        ///
+        /// - host: the name or address of the server
+        init(..) is
+            _handle = CURL.open()
+            _is_open = true
+            _busy = Concurrency.Mutex()
+            _directory = ""
+            timeout_ms = 30_000
+        si
+
+        /// Makes a directory the one that later relative paths start from.
+        ///
+        /// - path: the directory. `..` is the one above
+        ///
+        /// The result is `IO.Error.NOT_FOUND` if the server doesn't have the
+        /// directory, and later paths then start from the same place as before.
+        change_directory(path: string) -> Future[Result[unit, Error]] is
+            (await _transfer(path, true, transfer => transfer.set(CURL.NO_BODY, 1L)))!
+            _directory = _full(path)
+
+            return Result.OK(unit())
+        si
+
+        /// The names of the files and directories in the directory that
+        /// relative paths start from.
+        list() -> Future[Result[string[], Error]] => list("")
+
+        /// The names of the files and directories in a directory.
+        ///
+        /// - path: the directory
+        ///
+        /// The result is `IO.Error.NOT_FOUND` if the server doesn't have the
+        /// directory.
+        list(path: string) -> Future[Result[string[], Error]] is
+            let bytes = (await _transfer(path, true, transfer => transfer.set(CURL.NAMES_ONLY, 1L)))!
+
+            let names =
+                Text.Encoding.utf8.get_string(bytes).split(['\n'])
+                    |> map(name => name.trim_end(['\r']))
+                    |> filter(name => name !~ "")
+                    |> ARRAY()
+
+            return Result.OK(names)
+        si
+
+        /// Downloads a file as it is, without changing its line endings.
+        ///
+        /// - path: the file
+        ///
+        /// The result is `IO.Error.NOT_FOUND` if the server doesn't have the
+        /// file, or doesn't let this user read it.
+        download(path: string) -> Future[Result[ubyte[], Error]] is
+            let bytes = (await _transfer(path, false, (transfer: TRANSFER) is si))!
+
+            return Result.OK(bytes)
+        si
+
+        /// Uploads a file, replacing any that is there.
+        ///
+        /// - path: where to put the file
+        /// - bytes: what to put in it. Don't change them until this completes
+        ///
+        /// The result is `IO.Error.NOT_FOUND` if the server doesn't have the
+        /// directory.
+        upload(path: string, bytes: ubyte[]) -> Future[Result[unit, Error]] is
+            (await _transfer(path, false, transfer => transfer.upload(bytes)))!
+
+            return Result.OK(unit())
+        si
+
+        /// Closes the connection. If a call is running, the connection closes
+        /// when it completes.
+        dispose() is Concurrency.detach(_close()) si
+
+        _close() -> Future is
+            await _busy.acquire()
+
+            if _is_open then
+                _is_open = false
+                await Concurrency.start(() => (CURL.close(_handle); Future.from_result(unit())))
+            fi
+
+            _busy.release()
+        si
+
+        _full(path: string) -> string =>
+            if path.starts_with("/") \/ _directory =~ "" then
+                path
+            elif path =~ "" then
+                _directory
+            elif _directory.ends_with("/") then
+                "{_directory}{path}"
+            else
+                "{_directory}/{path}"
+            fi
+
+        _transfer(path: string, is_directory: bool, prepare: (TRANSFER) -> void) -> Future[Result[ARRAY[ubyte], Error]] is
+            await _busy.acquire()
+
+            try
+                if !_is_open then return Result.ERROR(Error.CLOSED) fi
+
+                if let problem = _problem(path, is_directory) then return Result.ERROR(Error.OTHER(problem)) fi
+
+                return await Concurrency.start(() => Future.from_result(_run(path, is_directory, prepare)))
+            finally
+                _busy.release()
+            yrt
+        si
+
+        // What stops a call being made as it was asked for.
+        _problem(path: string, is_directory: bool) -> string? =>
+            if let problem = SERVER.problem_with(host) then
+                problem
+            elif SERVER.has_control(path) then
+                "a path can't contain a line break or other control character"
+            elif !is_directory /\ (path =~ "" \/ path.ends_with("/")) then
+                "'{path}' isn't the path of a file"
+            elif password? /\ !user? then
+                "a password needs a user name"
+            elif password? /\ !_security? then
+                "the password would be sent without encryption: set `security` to `UPGRADE` or `TLS`, or to `NONE` to send it anyway"
+            else
+                null
+            fi
+
+        _run(path: string, is_directory: bool, prepare: (TRANSFER) -> void) -> Result[ARRAY[ubyte], Error] is
+            let transfer = use TRANSFER(_handle)
+
+            transfer.endpoint = _endpoint
+            transfer.set(CURL.PROTOCOLS, CURL.FTP_AND_FTPS)
+            transfer.set(CURL.PATH_AS_IS, 1L)
+            transfer.set(CURL.URL, _address(_full(path), is_directory))
+            transfer.set(CURL.TIMEOUT_MS, long(timeout_ms))
+
+            if security == Security.UPGRADE then transfer.set(CURL.USE_TLS, CURL.REQUIRE_TLS) fi
+            if let name = user then transfer.set(CURL.USER_NAME, name) fi
+            if let secret = password then transfer.set(CURL.PASSWORD, secret) fi
+            if let file = trusted_certificates then transfer.set(CURL.CA_FILE, file) fi
+
+            prepare(transfer)
+
+            let code = transfer.perform()
+            _endpoint = transfer.endpoint
+
+            if code == 0 then return Result.OK(transfer.received |> ARRAY()) fi
+
+            let is_missing =
+                code == CURL.FILE_NOT_FOUND \/
+                (
+                    (code == CURL.ACCESS_DENIED \/ code == CURL.COULD_NOT_RETRIEVE) /\
+                    transfer.last_line.starts_with("550")
+                )
+
+            return Result.ERROR(if is_missing then Error.NOT_FOUND(path) else SERVER.refusal(transfer, code, host) fi)
+        si
+
+        // In an address, the path starts from the directory the server starts
+        // in, unless its first character is an encoded slash.
+        _address(path: string, is_directory: bool) -> string is
+            let encoded mut = SERVER.encoded(path)
+
+            if encoded.starts_with("/") then encoded = "%2F{encoded.substring(1)}" fi
+            if is_directory /\ encoded !~ "" /\ !encoded.ends_with("/") then encoded = "{encoded}/" fi
+
+            return "{SERVER.address(if security == Security.TLS then "ftps" else "ftp" fi, host, port)}{encoded}"
+        si
+    si
+si

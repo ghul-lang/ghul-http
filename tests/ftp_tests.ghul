@@ -1,0 +1,188 @@
+use default
+use Concurrency.Future
+use Net.Ftp
+
+text_of(bytes: ubyte[]) -> string => Text.Encoding.utf8.get_string(bytes |> ARRAY())
+
+client_of(server: FTP_SERVER) -> Client is
+    let client = Client("127.0.0.1")
+    client.port = server.port
+
+    return client
+si
+
+@test()
+a_directory_is_listed() is
+    Concurrency.run(() -> Future is
+        let server = await start_ftp_server()
+        let client = use client_of(server)
+
+        assert (await client.list())! |> join(" ") =~ "notes.txt photos"
+        assert (await client.list("photos"))! |> join(" ") =~ "cat.jpg"
+        assert (await client.list("/"))! |> join(" ") =~ "home pub"
+        assert server.commands |> any(c => c =~ "USER anonymous")
+    si)
+si
+
+@test()
+a_file_is_downloaded_as_it_is() is
+    Concurrency.run(() -> Future is
+        let server = await start_ftp_server()
+        let client = use client_of(server)
+
+        assert text_of((await client.download("notes.txt"))!) =~ "line one\r\nline two\n"
+        assert text_of((await client.download("/home/photos/cat.jpg"))!) =~ "cat"
+        assert text_of((await client.download("/pub/a b%c;type=i.txt"))!) =~ "odd name"
+        assert server.commands |> any(c => c =~ "TYPE I")
+    si)
+si
+
+@test()
+a_file_is_uploaded() is
+    Concurrency.run(() -> Future is
+        let server = await start_ftp_server()
+        let client = use client_of(server)
+        let large = repeat("0123456789abcdef", 20_000) |> string()
+
+        (await client.upload("photos/large.txt", Text.Encoding.utf8.get_bytes(large)))!
+        (await client.upload("/pub/empty", []))!
+
+        assert server.files["/home/photos/large.txt"] =~ large
+        assert server.files["/pub/empty"] =~ ""
+    si)
+si
+
+@test()
+relative_paths_start_from_the_changed_directory() is
+    Concurrency.run(() -> Future is
+        let server = await start_ftp_server()
+        let client = use client_of(server)
+
+        (await client.change_directory("photos"))!
+        assert text_of((await client.download("cat.jpg"))!) =~ "cat"
+        assert (await client.list())! |> join(" ") =~ "cat.jpg"
+
+        (await client.change_directory(".."))!
+        assert (await client.list())! |> join(" ") =~ "notes.txt photos"
+
+        (await client.change_directory("/pub"))!
+        assert (await client.list())!.count == 1
+        assert text_of((await client.download("/home/notes.txt"))!).starts_with("line one")
+    si)
+si
+
+@test()
+a_directory_that_is_missing_is_not_changed_to() is
+    Concurrency.run(() -> Future is
+        let server = await start_ftp_server()
+        let client = use client_of(server)
+
+        assert (await client.change_directory("nowhere")) =~ Ghul.Result.ERROR[unit, IO.Error](IO.Error.NOT_FOUND("nowhere"))
+        assert (await client.list())! |> join(" ") =~ "notes.txt photos"
+    si)
+si
+
+@test()
+a_file_that_is_missing_is_not_found() is
+    Concurrency.run(() -> Future is
+        let server = await start_ftp_server()
+        let client = use client_of(server)
+
+        assert "{await client.download("nothing.txt")}".contains("NOT_FOUND(name = nothing.txt)")
+        assert "{await client.download("/nowhere/a.txt")}".contains("NOT_FOUND(name = /nowhere/a.txt)")
+        assert "{await client.upload("/nowhere/a.txt", [1ub])}".contains("NOT_FOUND(name = /nowhere/a.txt)")
+    si)
+si
+
+@test()
+one_connection_is_kept() is
+    Concurrency.run(() -> Future is
+        let server = await start_ftp_server()
+        let client = use client_of(server)
+
+        let names = client.list()
+        let notes = client.download("notes.txt")
+
+        assert (await names)!.count == 2
+        assert (await notes)!.count == 19
+        (await client.change_directory("/pub"))!
+
+        assert server.count_of("USER") == 1
+    si)
+si
+
+@test()
+a_password_is_not_sent_unencrypted_unless_asked() is
+    Concurrency.run(() -> Future is
+        let server = await start_ftp_server()
+        let client = use client_of(server)
+
+        server.sign_in = "me secret"
+        client.user = "me"
+        client.password = "secret"
+
+        assert "{await client.list()}".contains("without encryption")
+        assert server.commands.count == 0
+
+        client.security = Security.NONE
+        assert (await client.list())!.count == 2
+    si)
+si
+
+@test()
+a_wrong_password_is_permission_denied() is
+    Concurrency.run(() -> Future is
+        let server = await start_ftp_server()
+        let client = use client_of(server)
+
+        server.sign_in = "me secret"
+        client.security = Security.NONE
+        client.user = "me"
+        client.password = "guess"
+
+        assert "{await client.list()}".contains("PERMISSION_DENIED")
+    si)
+si
+
+@test()
+an_upgrade_the_server_cannot_make_is_refused() is
+    Concurrency.run(() -> Future is
+        let server = await start_ftp_server()
+        let client = use client_of(server)
+
+        client.security = Security.UPGRADE
+        client.user = "me"
+        client.password = "secret"
+
+        assert !(await client.list())?
+        assert server.count_of("USER") == 0 else "{server.commands}"
+        assert server.count_of("PASS") == 0
+    si)
+si
+
+@test()
+what_is_not_a_path_or_a_host_is_refused() is
+    Concurrency.run(() -> Future is
+        let server = await start_ftp_server()
+        let client = use client_of(server)
+
+        assert !(await client.download("a\r\nDELE notes.txt"))?
+        assert !(await client.download("photos/"))?
+        assert !(await client.download(""))?
+        assert !(await (use Client("127.0.0.1/x")).list())?
+        assert server.commands.count == 0
+    si)
+si
+
+@test()
+a_disposed_client_is_closed() is
+    Concurrency.run(() -> Future is
+        let server = await start_ftp_server()
+        let client = client_of(server)
+
+        (await client.list())!
+        client.dispose()
+
+        assert "{await client.list()}".contains("CLOSED")
+    si)
+si
